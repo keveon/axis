@@ -30,9 +30,32 @@ const (
 	PayloadEncodingBase64 PayloadEncoding = "Base64"
 )
 
+// BinaryRuleQualifier applies an additional binary-frame assertion after the
+// primary rule matches. It exists for variant protocols that share a frame
+// header with a base protocol and differ in a fixed frame field.
+type BinaryRuleQualifier struct {
+	// Offset is the zero-based frame offset to test.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=4095
+	Offset int32 `json:"offset"`
+
+	// Value contains the expected raw bytes encoded as standard Base64.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=4096
+	Value string `json:"value"`
+
+	// Length is the number of raw bytes compared from Value.
+	// +kubebuilder:default=1
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=4096
+	Length *int32 `json:"length,omitempty"`
+}
+
 // ProtocolRule is one positive match rule for a sniffed payload.
 type ProtocolRule struct {
 	// Kind is the matching strategy.
+	// Regex rules cannot be evaluated on partial payloads; anchor them to a
+	// complete frame header so they do not match on the first bytes.
 	Kind ProtocolMatchKind `json:"kind"`
 
 	// Value contains text bytes or Base64-encoded bytes, depending on Encoding.
@@ -62,6 +85,12 @@ type ProtocolRule struct {
 	// +kubebuilder:validation:Maximum=1000000
 	// +optional
 	Priority *int32 `json:"priority,omitempty"`
+
+	// RequireBinary optionally requires raw bytes at one or more frame
+	// offsets. All qualifiers must match.
+	// +optional
+	// +listType=atomic
+	RequireBinary []BinaryRuleQualifier `json:"requireBinary,omitempty"`
 }
 
 // ParserReference identifies a Service that accepts the buffered stream.

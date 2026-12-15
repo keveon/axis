@@ -87,7 +87,35 @@ Gateway Listener
   → 事件 topic
 ```
 
-共享端口由 Axis Ingress 缓冲前 N 字节并完成协议嗅探。固定端口已经能唯一确定协议时，可以直接指向 Parser Service。TCP 嗅探产生的缓冲字节会与剩余流一起交给 Parser。
+共享端口由 Axis Ingress 缓冲前 N 字节并完成协议嗅探。`Protocol` 规则支持 Text/Base64 编码、Magic、Prefix、Regex、大小写和优先级。规则在进入数据面前预编译并校验，Base64 或正则写错会在加载 Protocol 时报错，而不是在连接处理中途失败。`requireBinary` 可在帧头规则命中后限定固定帧偏移的原始字节，用于区分共享帧头的协议变体。固定端口已经能唯一确定协议时，可以直接指向 Parser Service。
+
+### 匹配语义
+
+- 每条规则有一个最小匹配长度（Prefix/Magic 为偏移加值长度，Regex 为表达式可能匹配的最少字节数）。缓冲不足时该规则处于“待定”状态，不会判定为不匹配。
+- 只要有任何规则处于待定状态，即使已有规则命中也会继续读取，避免较短的低优先级规则抢先。所有待定规则脱离待定后再按 `priority` 选择，数值小的优先；同优先级按 Protocol 列表顺序。
+- Prefix/Magic 规则一旦缓冲前缀与期望值矛盾即被排除；当所有规则都被排除时立即拒绝，不再等待 `MatchTimeout`。Regex 规则无法做部分匹配判断，因此只要存在 Regex 规则，不匹配的流量会等待 `MatchTimeout`。Regex 规则应锚定完整帧头，避免写出 `^S` 这类会在首字节就命中的表达式。
+- `MatchTimeout` 到期且没有规则命中时，连接进入显式拒绝路径（`ErrProtocolRejected`）。
+- 超时和缓冲上限按当前 namespace 内参与匹配的 Protocol 计算：超时取最小值，缓冲取最大值。
+
+TCP 嗅探产生的缓冲字节会与剩余流一起、按原始顺序交给 Parser。
+
+### 原始 tap 失败策略
+
+`Pipeline.spec.taps` 在嗅探前后都会收到完整原始流：
+
+- `Ignore`：tap 连接或写入失败时静默丢弃，主链路不受影响。
+- `Buffer`：写入失败时把待发数据暂存在内存，后续写入成功时一并补发；超过上限后丢弃并在流结束时报告错误，但不中断主链路。
+- `Fail`：tap 连接、写入或关闭失败都会终止主链路并返回错误。
+
+无论走哪条路径，tap 流都会在连接结束时关闭。
+
+### 规约识别示例
+
+`examples/protocols` 包含三个识别配置：
+
+- HJ212-2017：ASCII 帧固定以 `##` 开头。
+- SL651-2014 HEX/BCD 帧：固定以 `7E7E` 开头；示例限定标准水文站地址首字节 `00`。
+- 农村污水监测 V1.2（SL651 变体）：同一 `7E7E` 帧头；示例按北京行政区划编码的地址首字节 `0xDD` 限定路由。
 
 ### 本地优先持久化
 
@@ -106,7 +134,7 @@ PostgreSQL 写入和 outbox 写入同事务提交。MySQL、HTTP 或订阅者只
 
 - HTTP 优先使用 Gateway API 标准的 request mirror。
 - TCP/UDP raw tap 由 Axis Ingress 实现。
-- tap 支持 `Ignore`、`Buffer` 和 `Fail` 失败策略。
+- tap 支持 `Ignore`、`Buffer` 和 `Fail` 失败策略，语义见「原始 tap 失败策略」。
 
 `Pipeline` 必须声明至少一个 sink。纯 raw tap Pipeline 不是当前支持的目标形态。
 

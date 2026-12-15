@@ -1,0 +1,19 @@
+apiVersion: axis.keveon.com/v1alpha1
+kind: Protocol
+metadata:
+  name: sl651-2014
+spec:
+  rules:
+    - kind: Magic
+      value: "fn4="
+      encoding: Base64
+      priority: 110
+      requireBinary:
+        - offset: 2
+          value: "AAA="
+          length: 1
+  bufferSize: 4096
+  matchTimeout: 2s
+  parser:
+    name: sl651-parser
+    port: 9501

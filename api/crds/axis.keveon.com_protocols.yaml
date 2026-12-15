@@ -115,7 +115,10 @@ spec:
                       - Base64
                       type: string
                     kind:
-                      description: Kind is the matching strategy.
+                      description: |-
+                        Kind is the matching strategy.
+                        Regex rules cannot be evaluated on partial payloads; anchor them to a
+                        complete frame header so they do not match on the first bytes.
                       enum:
                       - Magic
                       - Prefix
@@ -137,6 +140,43 @@ spec:
                       maximum: 1000000
                       minimum: 0
                       type: integer
+                    requireBinary:
+                      description: |-
+                        RequireBinary optionally requires raw bytes at one or more frame
+                        offsets. All qualifiers must match.
+                      items:
+                        description: |-
+                          BinaryRuleQualifier applies an additional binary-frame assertion after the
+                          primary rule matches. It exists for variant protocols that share a frame
+                          header with a base protocol and differ in a fixed frame field.
+                        properties:
+                          length:
+                            default: 1
+                            description: Length is the number of raw bytes compared
+                              from Value.
+                            format: int32
+                            maximum: 4096
+                            minimum: 1
+                            type: integer
+                          offset:
+                            description: Offset is the zero-based frame offset to
+                              test.
+                            format: int32
+                            maximum: 4095
+                            minimum: 0
+                            type: integer
+                          value:
+                            description: Value contains the expected raw bytes encoded
+                              as standard Base64.
+                            maxLength: 4096
+                            minLength: 1
+                            type: string
+                        required:
+                        - offset
+                        - value
+                        type: object
+                      type: array
+                      x-kubernetes-list-type: atomic
                     value:
                       description: Value contains text bytes or Base64-encoded bytes,
                         depending on Encoding.
