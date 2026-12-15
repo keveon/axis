@@ -189,8 +189,8 @@ type TapSpec struct {
 }
 
 // ParseSpec connects the pipeline to one Protocol and its parser. Protocol
-// lookup is enabled when this field is omitted; such pipelines only support
-// taps or sinks that receive recognized protocol dispatch elsewhere.
+// lookup is enabled when this field is set. Omit it only for pipelines that do
+// not require Axis protocol dispatch.
 type ParseSpec struct {
 	// ProtocolRef is a Protocol object in the same namespace.
 	// +kubebuilder:validation:MinLength=1
@@ -328,7 +328,13 @@ type NATSSinkSpec struct {
 	SecretRef *ObjectReference `json:"secretRef,omitempty"`
 }
 
-// SinkSpec is exactly one typed sink target.
+// SinkSpec is exactly one typed sink target. Exactly one target spec must match
+// Type, and no mismatched target specs may be set.
+//
+// +kubebuilder:validation:XValidation:rule="[has(self.postgreSQL),has(self.mysql),has(self.http),has(self.nats)].filter(x, x == true).size() == 1",message="exactly one sink target spec must be set"
+// +kubebuilder:validation:XValidation:rule="(self.type == 'PostgreSQL' && has(self.postgreSQL) && !has(self.mysql) && !has(self.http) && !has(self.nats)) || (self.type == 'MySQL' && !has(self.postgreSQL) && has(self.mysql) && !has(self.http) && !has(self.nats)) || (self.type == 'HTTP' && !has(self.postgreSQL) && !has(self.mysql) && has(self.http) && !has(self.nats)) || (self.type == 'NATS' && !has(self.postgreSQL) && !has(self.mysql) && !has(self.http) && has(self.nats))",message="type must match the single configured sink target spec"
+// +kubebuilder:validation:XValidation:rule="!has(self.postgreSQL) || !(has(self.postgreSQL.table) && has(self.postgreSQL.statement))",message="postgreSQL.table and postgreSQL.statement are mutually exclusive"
+// +kubebuilder:validation:XValidation:rule="!has(self.mysql) || !(has(self.mysql.table) && has(self.mysql.statement))",message="mysql.table and mysql.statement are mutually exclusive"
 type SinkSpec struct {
 	// Name is unique within the Pipeline.
 	// +kubebuilder:validation:MinLength=1
@@ -468,7 +474,7 @@ type PipelineStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:path=pipelines,singular=pipeline,scope=Namespaced,categories=axis
 // +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status"
-// +kubebuilder:printcolumn:name="Sinks",type="integer",JSONPath=".status.sinks"
+// +kubebuilder:printcolumn:name="Sinks",type="string",JSONPath=".status.sinks[*].name"
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
 type Pipeline struct {
 	metav1.TypeMeta   `json:",inline"`
