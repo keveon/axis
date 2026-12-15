@@ -472,6 +472,7 @@ type PipelineStatus struct {
 // It does not manage database instances or store credentials.
 //
 // +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
 // +kubebuilder:resource:path=pipelines,singular=pipeline,scope=Namespaced,categories=axis
 // +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="Sinks",type="string",JSONPath=".status.sinks[*].name"

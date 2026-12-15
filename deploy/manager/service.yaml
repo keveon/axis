@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: metrics
+  labels:
+    app.kubernetes.io/name: axis
+    app.kubernetes.io/component: operator
+spec:
+  selector:
+    app.kubernetes.io/name: axis
+    app.kubernetes.io/component: operator
+  ports:
+    - name: metrics
+      port: 8080
+      targetPort: metrics

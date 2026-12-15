@@ -159,6 +159,7 @@ type ProtocolStatus struct {
 // parser. It does not deploy workloads or expose ports.
 //
 // +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
 // +kubebuilder:resource:path=protocols,singular=protocol,scope=Namespaced,categories=axis
 // +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"

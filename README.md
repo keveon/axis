@@ -28,7 +28,7 @@ Axis 通过 Kubernetes Operator 编排 IoT 报文的接入、协议识别、解�
 - **Flux + Kustomize + 内部 Registry** 支持隔离环境部署。
 - Axis 只保留 `Protocol` 和 `Pipeline` 领域 CRD，后续按需增加 `Subscription`。
 
-> Axis 正在从早期脚手架迁移到 K3s-native 架构。当前仓库尚未包含可用的 Operator 实现。
+> Axis Operator 目前提供 alpha 骨架：它校验 `Protocol` 规则与 Parser 引用、校验 `Pipeline` 的 Gateway/Route、Protocol 和 sink 引用，并上报 `observedGeneration` 与 status conditions。数据面 sink、事件链路和 NATS 接入仍在后续阶段落地。
 
 ## 架构
 
