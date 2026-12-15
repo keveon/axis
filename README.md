@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  基于控制平面模型的声明式物联网数据平台。
+  部署在 K3s 上的声明式 IoT 数据平台。
 </p>
 
 <p align="center">
@@ -20,225 +20,173 @@
 
 ## Axis 是什么？
 
-**Axis（枢界）** 是一个声明式物联网数据平台，将 **Kubernetes 控制平面模型** 应用于遥测数据接入、协议解析和数据管道编排。
+Axis 通过 Kubernetes Operator 编排 IoT 报文的接入、协议识别、解析、持久化和转发。它不再自建 API Server、调度器、节点 Agent、etcd 存储或 systemd 生命周期管理，而是复用 K3s 与云原生生态：
 
-不再编写将协议解析器、数据路由器、存储输出耦合在同一个进程中的单体集成程序。Axis 将一切拆解为 **独立、可插拔的组件**，由轻量级控制平面统一协调。你只需用 YAML 声明数据流、协议绑定和存储目标 — Axis 负责将声明驱动为现实。
+- **Gateway API + Agentgateway** 处理入口和路由。
+- **CNPG** 管理 PostgreSQL。
+- **NATS JetStream** 作为事件链路。
+- **Flux + Kustomize + 内网 ZOT** 支持隔离环境部署。
+- Axis 只保留 `Protocol` 和 `Pipeline` 领域 CRD，后续按需增加 `Subscription`。
 
-**观测数据。路由流量。持久化结果。**
-
-## 为什么需要 Axis？
-
-物联网平台反复面临相同的挑战：协议碎片化（SL651、HJ212、Modbus、MQTT、私有协议）、脆弱的点对点集成、以及部署被锁定在单台机器上。
-
-Axis 通过与 Kubernetes 相同的思路来解决这个问题 — 分离控制与执行：
-
-- **控制平面与数据平面分离** — 配置与协调存储在 etcd 中；遥测数据通过专用可插拔组件流转
-- **声明式，非命令式** — 描述你想要的（YAML 资源），而非如何连接它们
-- **插件原生** — 每个协议解析器、数据输出端、数据接入端都是使用 Axis SDK 的独立二进制；核心保持最小化
-- **单一二进制，三种角色** — `server`、`agent` 和 `worker` 共享一个二进制；按需部署任意组合
-- **裸机友好** — 基于 systemd 运行，无需 Kubernetes；需要时可扩展为多机部署
+> Axis 正在从早期脚手架迁移到 K3s-native 架构。当前仓库尚未包含可用的 Operator 实现。
 
 ## 架构
 
 ```mermaid
-graph TB
-    subgraph etcd["etcd（控制平面状态）"]
-        etcd_data["资源 CRD"]
-    end
+graph LR
+    devices["传感器 / 前端设备"] --> gateway["Gateway API<br/>Agentgateway"]
 
-    subgraph server["Axis Server"]
-        api["API Server<br/>gRPC · Watch · CRUD · Lease"]
-        scheduler["Scheduler<br/>组件放置引擎"]
-        cm["Controller Manager"]
-        subgraph controllers["内置控制器"]
-            pc["Pipeline Controller"]
-            sc["Store Controller"]
-        end
-        cm --> controllers
-    end
+    gateway --> ingress["Axis Ingress<br/>ProtocolLookup / raw tap"]
+    gateway -- 固定端口已知协议 --> parser["Parser Service"]
+    ingress -- 协议路由 --> parser
 
-    etcd <--> server
+    parser --> events["sensor.events<br/>NATS JetStream"]
 
-    subgraph components["独立组件（axis SDK）"]
-        listener["Listener<br/>TCP / UDP / HTTP / MQTT"]
-        collector["Collector<br/>DB 轮询 / HTTP 轮询"]
-        parser["Parser<br/>协议专属解码"]
-        sink["Sink<br/>数据输出"]
-        relay["Relay<br/>网络桥接"]
-    end
+    events --> pgSink["PostgreSQL Sink"]
+    pgSink --> pg[("CNPG PostgreSQL<br/>+ outbox")]
+    pg --> persisted["sensor.persisted"]
 
-    server -- gRPC --> components
-
-    subgraph agent["Axis Agent"]
-        systemd["systemd 服务管理"]
-    end
-
-    agent -- 管辖 --> listener
-    agent -- 管辖 --> collector
-    agent -- 管辖 --> relay
-
-    subgraph data["数据平面"]
-        pg[("PostgreSQL<br/>TimescaleDB")]
-        mysql[("MySQL")]
-    end
-
-    sink --> data
+    persisted --> mysql["MySQL Sink"]
+    persisted --> notify["HTTP / Webhook / Subscription"]
+    ingress -- raw tap --> vendor["第三方原始接收端"]
 ```
 
-### 角色
+Axis Operator 调和 `Protocol` 与 `Pipeline`，把声明映射为 Gateway API route 引用、组件 Deployment/Service、配置和事件链路。
 
-| 角色 | 子命令 | 职责 |
-|---|---|---|
-| **Server** | `axis server start` | 控制平面 — API Server、Scheduler、Controller Manager 三合一 |
-| **Agent** | `axis agent start` | 机器注册、systemd 服务生命周期管理 |
-| **Worker** | `axis worker start` | 通用存储进程 — schema 管理、连接池、读写接口 |
+## 资源模型
 
-三种角色打包在同一个二进制中，按拓扑需求灵活部署。
-
-## 资源类型
-
-Axis 通过声明式 YAML 资源来建模你的数据基础设施：
-
-### 声明式资源（由控制器管理）
-
-| 资源 | 描述 |
+| 资源 | 职责 |
 |---|---|
-| **Protocol** | 协议识别规则（魔数字节、正则、组合规则），用于识别传入数据的格式 |
-| **Pipeline** | 端到端数据流编排 — 从数据源经可选解析到一个或多个输出端 |
-| **Store** | 存储目标声明（PostgreSQL、MySQL、TimescaleDB），包含 schema、迁移和连接池 |
+| **Protocol** | 定义魔数字节、正则等识别规则，并引用协议解析器 Service |
+| **Pipeline** | 声明入口 Route、raw tap、Parser、事件 topic、PostgreSQL/MySQL sink、投递语义和死信策略 |
+| **Subscription**（规划） | 订阅持久化后的数据并投递到外部 HTTP、消息队列或数据库 |
 
-### 组件资源（向 Server 注册的独立二进制）
+Kubernetes 原生资源承担平台基础设施：
 
-| 资源 | 描述 |
+| 需求 | 资源 |
 |---|---|
-| **Listener** | 被动数据接入 — TCP、UDP、HTTP、MQTT 端点，接收传入的遥测数据 |
-| **Collector** | 主动数据采集 — 数据库查询、HTTP 轮询、文件监听等定时任务 |
-| **Parser** | 协议专属解码器 — 将原始字节转换为结构化数据（如 SL651、HJ212、Modbus） |
-| **Sink** | 数据输出 — 将结构化数据写入 Store 或外部系统 |
-| **Relay** | 网络桥接 — 连接内外网网段，支持分布式部署 |
+| 入口 | Gateway、HTTPRoute、TCPRoute、TLSRoute |
+| 组件 | Deployment、StatefulSet、Service |
+| PostgreSQL | CNPG `Cluster` 和 `Database` |
+| 凭据 | Secret / ExternalSecret |
+| 证书 | cert-manager |
+| 部署 | Flux、Kustomize、Helm、内网 ZOT |
 
-### Pipeline 示例
+`Store`、`Listener`、`Collector`、`Parser`、`Sink`、`Relay` 和 `Synclet` 不再是 Axis CRD。
+
+## 数据流
+
+### 协议识别与解析
+
+```text
+Gateway Listener
+  → TCPRoute / UDPRoute / HTTPRoute
+  → Axis Ingress / ProtocolLookup
+  → Protocol 匹配
+  → Parser Service
+  → 事件 topic
+```
+
+共享端口由 Axis Ingress 缓冲前 N 字节并完成协议嗅探。固定端口已经能唯一确定协议时，可以直接指向 Parser Service。TCP 嗅探产生的缓冲字节会与剩余流一起交给 Parser。
+
+### 本地优先持久化
+
+```text
+Parser → ingress topic
+PostgreSQL Sink → CNPG PostgreSQL + outbox
+outbox → persisted topic
+MySQL Sink / Subscription → persisted topic
+```
+
+PostgreSQL 写入和 outbox 写入同事务提交。MySQL、HTTP 或订阅者只消费 `persisted` topic，并独立重试。三方数据库凭据保存在 Secret 中。
+
+### 原始转发
+
+对于不支持重复发送的传感器，`Pipeline.spec.taps` 在 ingress 层复制原始字节流并转发给第三方接收端：
+
+- HTTP 优先使用 Gateway API 标准的 request mirror。
+- TCP/UDP raw tap 由 Axis Ingress 实现。
+- tap 支持 `Ignore`、`Buffer` 和 `Fail` 失败策略。
+
+解析后的数据转发不是 raw tap，而是普通 sink。
+
+## 示例
 
 ```yaml
 apiVersion: axis.io/v1alpha1
 kind: Pipeline
 metadata:
-  name: telemetry-ingest
+  name: sensor-ingest
 spec:
-  source:
-    listenerRef: tcp-listener-9501
-    protocolHints:
-      - sl651
-      - nwjc
+  ingress:
+    gateway:
+      apiGroup: gateway.networking.k8s.io
+      kind: Gateway
+      name: sensor-gateway
+    route:
+      apiGroup: gateway.networking.k8s.io
+      kind: TCPRoute
+      name: sensor-tcp
+  taps:
+    - name: vendor-raw-forward
+      mode: Raw
+      backend:
+        apiGroup: core
+        kind: Service
+        name: vendor-receiver
+        port: 9000
+      failurePolicy: Ignore
+      timeout: 2s
   parse:
     protocolRef: sl651
-    parserRef: sl651-parser
+  sourceTopic: sensor.events
   sinks:
-    - match:
-        stationType: river
-      sinkRef: warehouse-sink
-      mapping:
-        table: water_river_observations
-    - match:
-        stationType: groundwater
-      sinkRef: warehouse-sink
-      mapping:
-        table: water_groundwater_observations
-    - match: {}
-      sinkRef: archive-sink
+    - name: local-history
+      type: PostgreSQL
+      postgreSQL:
+        database:
+          apiGroup: postgresql.cnpg.io
+          kind: Database
+          name: axis-history
+      publishesTopic: sensor.persisted
+    - name: vendor-mysql
+      type: MySQL
+      sourceTopic: sensor.persisted
+      mysql:
+        secretRef:
+          apiGroup: core
+          kind: Secret
+          name: vendor-mysql-credentials
+      delivery:
+        mode: AtLeastOnce
+        deadLetterTopic: sensor.mysql.dlq
 ```
 
-## 快速开始
+这是目标模型示例；CRD schema 定义在 `internal/apis` 中，manifests 位于 `api/crds`。
 
-### 安装
+## 隔离环境部署
+
+Axis 面向多数节点没有公网的环境：
+
+1. 所有镜像、Chart 和 Flux OCI artifact 同步到内网 ZOT。
+2. zhcx 集群 ZOT 作为上游；隔离集群的联网节点运行本地 ZOT。
+3. Flux `OCIRepository` 和 `HelmRepository` 只引用本地 ZOT。
+4. 联网节点通过 taint、`nodeSelector` 和 NetworkPolicy 限制。
+5. cert-manager 控制器离线运行；ACME DNS-01 challenge Pod 调度到联网节点。
+6. 内部证书使用 CA/SelfSigned issuer，公网证书使用 DNS-01。
+
+## 开发
+
+仓库目前处于架构迁移阶段：
 
 ```bash
-# 从源码构建
-git clone https://github.com/keveon/axis.git
-cd axis
-go build -o axis ./cmd/axis
-
-# 或下载预编译二进制
-# curl -fsSL https://github.com/keveon/axis/releases/latest/download/axis-$(uname -s)-$(uname -m).tar.gz | tar xz -C /usr/local/bin
+gofmt -w .
+go vet ./...
+go test ./...
+go build -o bin/axis ./cmd/axis
 ```
 
-### 单机部署
-
-```bash
-# 1. 生成默认配置
-sudo axis config generate --role server --output /etc/axis/config.yaml
-
-# 2. 安装为 systemd 服务
-sudo axis service install --role server
-sudo systemctl enable --now axis-server
-
-# 3. 应用你的第一个 Pipeline
-axis apply -f - <<'EOF'
-apiVersion: axis.io/v1alpha1
-kind: Protocol
-metadata:
-  name: sl651
-spec:
-  detection:
-    type: magic_bytes
-    rules:
-      - offset: 0
-        value: "0x7e7e"
-        length: 2
-EOF
-
-axis apply -f my-pipeline.yaml
-```
-
-### 多机部署
-
-```bash
-# 机器 A — 控制平面
-sudo axis config generate --role server --output /etc/axis/config.yaml
-sudo axis service install --role server
-sudo systemctl enable --now axis-server
-
-# 机器 B — 数据节点
-sudo axis config generate --agent \
-  --server-endpoint machine-a:5000 \
-  --labels zone=external \
-  --output /etc/axis/config.yaml
-sudo axis service install --role agent
-sudo systemctl enable --now axis-agent
-```
-
-### CLI 概览
-
-```bash
-axis server start                   # 启动控制平面
-axis agent start                    # 启动机器代理
-axis worker start                   # 启动 Worker
-
-axis config generate --role server  # 生成默认配置
-axis config show                    # 查看当前生效配置
-axis service install --role server  # 注册为 systemd 服务
-
-axis get stores                     # 列出存储资源
-axis get pipelines                  # 列出管道资源
-axis get nodes                      # 列出已注册机器
-axis apply -f manifest.yaml         # 应用资源声明
-axis delete pipeline telemetry      # 删除资源
-axis logs <component>               # 查看组件日志
-axis version                        # 打印版本信息
-```
-
-## 工作原理
-
-1. **声明** — 编写 YAML 资源定义协议、管道、存储和组件绑定
-2. **应用** — `axis apply` 将资源写入 etcd
-3. **调和** — 控制器 Watch etcd，将实际状态驱动至期望状态（创建 systemd 服务、执行数据库迁移、建立数据路由）
-4. **流转** — 独立二进制（Listener、Parser、Sink）向 Server 注册，通过管道接收数据，通过 Store 持久化
-
-Server 从不直接接触遥测数据 — 它只负责协调。实际数据通过 Axis SDK 定义的 gRPC 接口在组件之间流转。
-
-## 贡献
-
-欢迎贡献！请阅读 [CONTRIBUTING.md](./CONTRIBUTING.md) 了解指南。
+目标代码结构见 [AGENTS.md](./AGENTS.md)。
 
 ## 许可证
 
