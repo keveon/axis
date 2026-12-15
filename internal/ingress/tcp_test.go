@@ -6,6 +6,8 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,8 +34,8 @@ func (tap *pipeTap) Connect(context.Context) (ingress.RawTapStream, error) {
 }
 
 func TestTCPHandlerPreservesSniffedBytesAndOrder(t *testing.T) {
-	var parserSink bytes.Buffer
-	var tapSink bytes.Buffer
+	var parserSink concurrentBuffer
+	var tapSink concurrentBuffer
 	request := strings.NewReader("SENSORBODY")
 	ingressConnection := readWriteNopCloser{Reader: request, Writer: io.Discard}
 
@@ -120,7 +122,7 @@ func TestTCPHandlerIgnoresTapFailure(t *testing.T) {
 	ingressConnection := <-accepted
 	defer ingressConnection.Close()
 
-	var parserSink bytes.Buffer
+	var parserSink concurrentBuffer
 
 	handler := &ingress.TCPHandler{
 		Repository: ingress.NewStaticProtocolRepository(protocol("default", "sensor", "SENSOR", 1, 4096)),
@@ -143,8 +145,8 @@ func TestTCPHandlerIgnoresTapFailure(t *testing.T) {
 	for time.Now().Before(deadline) && parserSink.String() != "SENSORBODY" {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if parserSink.String() != "SENSORBODY" {
-		t.Fatalf("parser payload = %q, want %q", parserSink.String(), "SENSORBODY")
+	if got := parserSink.String(); got != "SENSORBODY" {
+		t.Fatalf("parser payload = %q, want %q", got, "SENSORBODY")
 	}
 }
 
@@ -160,6 +162,23 @@ func (connection readWriteNopCloser) Close() error {
 type testNetConn struct {
 	io.Reader
 	io.Writer
+}
+
+type concurrentBuffer struct {
+	mu    sync.Mutex
+	inner bytes.Buffer
+}
+
+func (buffer *concurrentBuffer) Write(payload []byte) (int, error) {
+	buffer.mu.Lock()
+	defer buffer.mu.Unlock()
+	return buffer.inner.Write(payload)
+}
+
+func (buffer *concurrentBuffer) String() string {
+	buffer.mu.Lock()
+	defer buffer.mu.Unlock()
+	return buffer.inner.String()
 }
 
 func (connection testNetConn) Read(payload []byte) (int, error) {
@@ -192,4 +211,81 @@ func (connection testNetConn) SetReadDeadline(time.Time) error {
 
 func (connection testNetConn) SetWriteDeadline(time.Time) error {
 	return nil
+}
+
+type closableTapStream struct {
+	io.Writer
+	closed *atomic.Bool
+}
+
+func (stream *closableTapStream) Close() error {
+	stream.closed.Store(true)
+	return nil
+}
+
+type singleTap struct {
+	stream ingress.RawTapStream
+}
+
+func (tap *singleTap) Connect(context.Context) (ingress.RawTapStream, error) {
+	return tap.stream, nil
+}
+
+func TestTCPHandlerClosesTapOnDialFailure(t *testing.T) {
+	closed := &atomic.Bool{}
+	tap := &singleTap{stream: &closableTapStream{Writer: io.Discard, closed: closed}}
+	handler := &ingress.TCPHandler{
+		Repository: ingress.NewStaticProtocolRepository(protocol("default", "sensor", "SENSOR", 1, 4096)),
+		Namespace:  "default",
+		Dialer:     &recordingDialer{err: assertError("dial failed")},
+		Tap:        tap,
+		TapPolicy:  v1alpha1.FailurePolicyIgnore,
+	}
+	if err := handler.HandleTCPReader(context.Background(), io.NopCloser(strings.NewReader("SENSORBODY"))); err == nil {
+		t.Fatal("HandleTCPReader() = nil, want dial error")
+	}
+	if !closed.Load() {
+		t.Fatal("tap stream was not closed after dial failure")
+	}
+}
+
+func TestTCPHandlerIgnorePolicyKeepsRelayWhenTapWriteFails(t *testing.T) {
+	var parserSink concurrentBuffer
+	handler := &ingress.TCPHandler{
+		Repository: ingress.NewStaticProtocolRepository(protocol("default", "sensor", "SENSOR", 1, 4096)),
+		Namespace:  "default",
+		Dialer:     &recordingDialer{connection: testNetConn{Writer: &parserSink}},
+		Tap:        &singleTap{stream: &closableTapStream{Writer: failingWriter{}, closed: &atomic.Bool{}}},
+		TapPolicy:  v1alpha1.FailurePolicyIgnore,
+	}
+	if err := handler.HandleTCPReader(context.Background(), io.NopCloser(strings.NewReader("SENSORBODY"))); err != nil {
+		t.Fatalf("HandleTCPReader() = %v, want nil", err)
+	}
+	if got := parserSink.String(); got != "SENSORBODY" {
+		t.Fatalf("parser payload = %q, want %q", got, "SENSORBODY")
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) {
+	return 0, assertError("tap down")
+}
+
+func TestTCPHandlerFailPolicyAbortsWhenTapWriteFails(t *testing.T) {
+	var parserSink concurrentBuffer
+	handler := &ingress.TCPHandler{
+		Repository: ingress.NewStaticProtocolRepository(protocol("default", "sensor", "SENSOR", 1, 4096)),
+		Namespace:  "default",
+		Dialer:     &recordingDialer{connection: testNetConn{Writer: &parserSink}},
+		Tap:        &singleTap{stream: &closableTapStream{Writer: failingWriter{}, closed: &atomic.Bool{}}},
+		TapPolicy:  v1alpha1.FailurePolicyFail,
+	}
+	err := handler.HandleTCPReader(context.Background(), io.NopCloser(strings.NewReader("SENSORBODY")))
+	if err == nil {
+		t.Fatal("HandleTCPReader() = nil, want tap error")
+	}
+	if got := parserSink.String(); got != "" {
+		t.Fatalf("parser payload = %q, want empty", got)
+	}
 }

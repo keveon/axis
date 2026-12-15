@@ -1,7 +1,11 @@
 package ingress_test
 
 import (
+	"context"
+	"io"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/keveon/axis/internal/apis/v1alpha1"
 	"github.com/keveon/axis/internal/ingress"
@@ -43,4 +47,43 @@ func TestSharedHeaderVariantRequiresFrameQualifier(t *testing.T) {
 
 func ptrInt32(value int32) *int32 {
 	return &value
+}
+
+func TestSniffProtocolWaitsForIncompleteHigherPriorityRule(t *testing.T) {
+	regexProtocol := protocol("default", "regex", "^S", 5, 4096)
+	regexProtocol.Spec.Rules[0] = v1alpha1.ProtocolRule{Kind: v1alpha1.ProtocolMatchRegex, Value: "^S", Priority: ptrInt32(5)}
+	prefixProtocol := protocol("default", "prefix", "SENSOR", 10, 4096)
+	repository := ingress.NewStaticProtocolRepository(regexProtocol, prefixProtocol)
+
+	result, err := ingress.SniffProtocol(context.Background(), io.NopCloser(strings.NewReader("SENSORBODY")), repository, "default")
+	if err != nil {
+		t.Fatalf("SniffProtocol() = %v", err)
+	}
+	if result.State != ingress.SniffMatched || result.Protocol == nil {
+		t.Fatalf("SniffProtocol() state = %s, want matched", result.State)
+	}
+	if len(result.Buffer) != len("SENSOR") {
+		t.Fatalf("sniffed %d bytes, want %d before accepting a match", len(result.Buffer), len("SENSOR"))
+	}
+	if result.Protocol.Name != "regex" {
+		t.Fatalf("selected %s, want regex by priority", result.Protocol.Name)
+	}
+}
+
+func TestSniffProtocolRejectsWhenAllRulesAreExcluded(t *testing.T) {
+	slow := protocol("default", "slow", "SENSOR", 1, 4096)
+	slow.Spec.MatchTimeout = metav1Duration(3 * time.Second)
+	repository := ingress.NewStaticProtocolRepository(slow)
+
+	start := time.Now()
+	result, err := ingress.SniffProtocol(context.Background(), io.NopCloser(strings.NewReader("XYZ")), repository, "default")
+	if err != nil {
+		t.Fatalf("SniffProtocol() = %v", err)
+	}
+	if result.State != ingress.SniffRejected {
+		t.Fatalf("SniffProtocol() state = %s, want rejected", result.State)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("rejection took %s, want immediate rejection", elapsed)
+	}
 }

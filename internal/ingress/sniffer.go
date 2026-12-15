@@ -1,6 +1,7 @@
 package ingress
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -26,11 +27,18 @@ const (
 	SniffRejected SniffState = "Rejected"
 )
 
-// SniffResult carries the selected Protocol and the exact buffered prefix.
+// compiledProtocol is a Protocol with rules decoded once per sniff session.
+type compiledProtocol struct {
+	protocol *v1alpha1.Protocol
+	rules    []compiledRule
+}
+
+// SniffResult carries the selected Protocol, matched Rule and buffered prefix.
 type SniffResult struct {
 	State    SniffState
 	Buffer   []byte
 	Protocol *v1alpha1.Protocol
+	Rule     *v1alpha1.ProtocolRule
 }
 
 // SniffProtocol reads at most bufferSize bytes until lookup succeeds. The
@@ -53,8 +61,23 @@ func SniffProtocol(
 		return nil, fmt.Errorf("list protocols for lookup: %w", err)
 	}
 
-	timeout := sniffTimeout(protocols)
-	bufferSize := sniffBufferSize(protocols)
+	var scoped []compiledProtocol
+	for index := range protocols {
+		if protocols[index].Namespace != namespace {
+			continue
+		}
+		compiledRules, err := CompileProtocolRules(&protocols[index])
+		if err != nil {
+			return nil, err
+		}
+		scoped = append(scoped, compiledProtocol{protocol: &protocols[index], rules: compiledRules})
+	}
+	if len(scoped) == 0 {
+		return &SniffResult{State: SniffRejected}, nil
+	}
+
+	timeout := sniffTimeout(scoped)
+	bufferSize := sniffBufferSize(scoped)
 	buffer := make([]byte, 0, bufferSize)
 	chunk := make([]byte, 1)
 	if connection, canSetDeadline := source.(net.Conn); canSetDeadline {
@@ -82,12 +105,16 @@ func SniffProtocol(
 			if readLimit > 0 {
 				buffer = append(buffer, chunk[:readLimit]...)
 			}
-			result, lookupErr := LookupProtocol(ctx, repository, namespace, buffer)
-			if lookupErr != nil {
-				return nil, lookupErr
+
+			matched, allExcluded, matchErr := matchCompiledProtocols(scoped, buffer)
+			if matchErr != nil {
+				return nil, matchErr
 			}
-			if result != nil {
-				return &SniffResult{State: SniffMatched, Buffer: buffer, Protocol: result.Protocol}, nil
+			if matched != nil {
+				return &SniffResult{State: SniffMatched, Buffer: buffer, Protocol: matched.Protocol, Rule: matched.Rule}, nil
+			}
+			if allExcluded {
+				return &SniffResult{State: SniffRejected, Buffer: buffer}, nil
 			}
 			if len(buffer) > bufferSize {
 				return nil, fmt.Errorf("sniff buffer overflow: %d bytes", len(buffer))
@@ -107,10 +134,94 @@ func SniffProtocol(
 	}
 }
 
-func sniffTimeout(protocols []v1alpha1.Protocol) time.Duration {
+// matchCompiledProtocols returns the best match, or whether every rule has
+// been definitively excluded so the sniffer can reject without waiting.
+func matchCompiledProtocols(protocols []compiledProtocol, payload []byte) (*ProtocolResult, bool, error) {
+	type candidate struct {
+		result   ProtocolResult
+		priority int32
+	}
+	var best *candidate
+	hasIncomplete := false
+	excluded := 0
+	total := 0
+	for protocolIndex := range protocols {
+		compiled := &protocols[protocolIndex]
+		for ruleIndex := range compiled.rules {
+			total++
+			precompiled := &compiled.rules[ruleIndex]
+			matched, err := matchCompiledRule(payload, precompiled)
+			if errors.Is(err, ErrIncompletePayload) {
+				hasIncomplete = true
+				continue
+			}
+			if err != nil {
+				return nil, false, fmt.Errorf("match protocol %s/%s: %w", compiled.protocol.Namespace, compiled.protocol.Name, err)
+			}
+			if !matched {
+				excluded++
+				continue
+			}
+			priority := rulePriority(precompiled.rule)
+			if best == nil || priority < best.priority {
+				best = &candidate{result: ProtocolResult{Protocol: compiled.protocol, Rule: &precompiled.rule}, priority: priority}
+			}
+			break
+		}
+	}
+	if best != nil && hasIncomplete {
+		return nil, false, nil
+	}
+	if best == nil {
+		return nil, !hasIncomplete && excluded == total, nil
+	}
+	return &best.result, false, nil
+}
+
+func matchCompiledRule(payload []byte, compiled *compiledRule) (bool, error) {
+	rule := &compiled.rule
+	if len(payload) < compiled.minLen && !compiled.canStillMatch(payload) {
+		return false, nil
+	}
+	if len(payload) < compiled.minLen {
+		return false, ErrIncompletePayload
+	}
+	for index := range rule.RequireBinary {
+		matched, err := matchBinaryQualifier(payload, rule.RequireBinary[index])
+		if err != nil {
+			return false, fmt.Errorf("binary qualifier %d: %w", index, err)
+		}
+		if !matched {
+			return false, nil
+		}
+	}
+
+	switch rule.Kind {
+	case v1alpha1.ProtocolMatchPrefix:
+		if rule.CaseInsensitive != nil && *rule.CaseInsensitive {
+			return bytes.HasPrefix(bytes.ToLower(payload[:min(len(compiled.value), len(payload))]), bytes.ToLower(compiled.value)) && len(payload) >= len(compiled.value), nil
+		}
+		return bytes.HasPrefix(payload, compiled.value), nil
+	case v1alpha1.ProtocolMatchMagic:
+		offset := int32(0)
+		if rule.Offset != nil {
+			offset = *rule.Offset
+		}
+		if offset > int32(len(payload)) {
+			return false, nil
+		}
+		return bytes.HasPrefix(payload[offset:], compiled.value), nil
+	case v1alpha1.ProtocolMatchRegex:
+		return compiled.regex.Match(payload), nil
+	default:
+		return false, fmt.Errorf("unknown protocol match kind %q", rule.Kind)
+	}
+}
+
+func sniffTimeout(protocols []compiledProtocol) time.Duration {
 	timeout := defaultMatchTimeout
 	for index := range protocols {
-		configured := MatchTimeout(&protocols[index])
+		configured := MatchTimeout(protocols[index].protocol)
 		if configured < timeout {
 			timeout = configured
 		}
@@ -118,12 +229,12 @@ func sniffTimeout(protocols []v1alpha1.Protocol) time.Duration {
 	return timeout
 }
 
-func sniffBufferSize(protocols []v1alpha1.Protocol) int {
+func sniffBufferSize(protocols []compiledProtocol) int {
 	bufferSize := defaultBufferSize
 	for index := range protocols {
 		configured := int32(defaultBufferSize)
-		if protocols[index].Spec.BufferSize != nil {
-			configured = *protocols[index].Spec.BufferSize
+		if protocols[index].protocol.Spec.BufferSize != nil {
+			configured = *protocols[index].protocol.Spec.BufferSize
 		}
 		if configured > int32(bufferSize) {
 			bufferSize = int(configured)

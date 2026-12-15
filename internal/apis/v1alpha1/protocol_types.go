@@ -54,6 +54,8 @@ type BinaryRuleQualifier struct {
 // ProtocolRule is one positive match rule for a sniffed payload.
 type ProtocolRule struct {
 	// Kind is the matching strategy.
+	// Regex rules cannot be evaluated on partial payloads; anchor them to a
+	// complete frame header so they do not match on the first bytes.
 	Kind ProtocolMatchKind `json:"kind"`
 
 	// Value contains text bytes or Base64-encoded bytes, depending on Encoding.

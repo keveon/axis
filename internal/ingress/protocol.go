@@ -4,20 +4,144 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"regexp"
+	"regexp/syntax"
 	"sort"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/keveon/axis/internal/apis/v1alpha1"
 )
 
 const defaultMatchTimeout = 5 * time.Second
 
-// ProtocolResult identifies the Protocol selected by payload inspection.
+// ProtocolResult identifies the Protocol and Rule selected by payload
+// inspection.
 type ProtocolResult struct {
 	Protocol *v1alpha1.Protocol
-	Rule     v1alpha1.ProtocolRule
+	Rule     *v1alpha1.ProtocolRule
+}
+
+// ErrIncompletePayload reports that the buffered prefix cannot yet satisfy the
+// rule, but more bytes may still match. Sniffers must continue reading.
+var ErrIncompletePayload = errors.New("protocol rule needs more payload bytes")
+
+// compiledRule carries a rule with its immutable matching artifacts. It is
+// built once per Protocol and reused for every connection.
+type compiledRule struct {
+	rule   v1alpha1.ProtocolRule
+	value  []byte
+	regex  *regexp.Regexp
+	minLen int
+}
+
+// CompileProtocolRules validates and precompiles all rules of a Protocol.
+// Configuration errors surface here instead of on the data path.
+func CompileProtocolRules(protocol *v1alpha1.Protocol) ([]compiledRule, error) {
+	compiled := make([]compiledRule, 0, len(protocol.Spec.Rules))
+	for index := range protocol.Spec.Rules {
+		rule := protocol.Spec.Rules[index]
+		value, err := decodeRuleValue(rule)
+		if err != nil {
+			return nil, fmt.Errorf("protocol %s/%s rule %d: %w", protocol.Namespace, protocol.Name, index, err)
+		}
+		compiledRule := compiledRule{rule: rule, value: value}
+		switch rule.Kind {
+		case v1alpha1.ProtocolMatchPrefix:
+			compiledRule.minLen = len(value)
+		case v1alpha1.ProtocolMatchMagic:
+			compiledRule.minLen = len(value)
+			if rule.Offset != nil {
+				compiledRule.minLen += int(*rule.Offset)
+			}
+		}
+		if rule.Kind == v1alpha1.ProtocolMatchRegex {
+			expression := string(value)
+			if rule.CaseInsensitive != nil && *rule.CaseInsensitive {
+				expression = "(?i)" + expression
+			}
+			regex, err := regexp.Compile(expression)
+			if err != nil {
+				return nil, fmt.Errorf("protocol %s/%s rule %d: compile regex: %w", protocol.Namespace, protocol.Name, index, err)
+			}
+			compiledRule.regex = regex
+			compiledRule.minLen = regexMinLen(expression)
+		}
+		compiled = append(compiled, compiledRule)
+	}
+	return compiled, nil
+}
+
+// canStillMatch reports whether the buffered prefix is still consistent with
+// the rule. It lets the sniffer reject early when a partial payload already
+// contradicts the rule instead of waiting for more bytes.
+func (compiled *compiledRule) canStillMatch(payload []byte) bool {
+	rule := &compiled.rule
+	switch rule.Kind {
+	case v1alpha1.ProtocolMatchPrefix:
+		if rule.CaseInsensitive != nil && *rule.CaseInsensitive {
+			return bytes.EqualFold(payload, compiled.value[:min(len(payload), len(compiled.value))])
+		}
+		return bytes.HasPrefix(payload, compiled.value[:min(len(payload), len(compiled.value))])
+	case v1alpha1.ProtocolMatchMagic:
+		offset := 0
+		if rule.Offset != nil {
+			offset = int(*rule.Offset)
+		}
+		if len(payload) <= offset {
+			return true
+		}
+		available := min(len(payload)-offset, len(compiled.value))
+		return bytes.HasPrefix(payload[offset:offset+available], compiled.value[:available])
+	case v1alpha1.ProtocolMatchRegex:
+		return true
+	default:
+		return true
+	}
+}
+
+// regexMinLen returns the fewest bytes a payload must contain before the
+// expression can possibly match.
+func regexMinLen(expression string) int {
+	parsed, err := syntax.Parse(expression, syntax.Perl)
+	if err != nil {
+		return 0
+	}
+	return regexTreeMinLen(parsed)
+}
+
+func regexTreeMinLen(node *syntax.Regexp) int {
+	switch node.Op {
+	case syntax.OpLiteral:
+		return len(string(node.Rune))
+	case syntax.OpCapture, syntax.OpPlus:
+		return regexTreeMinLen(node.Sub[0])
+	case syntax.OpRepeat:
+		if node.Min == 0 {
+			return 0
+		}
+		return node.Min * regexTreeMinLen(node.Sub[0])
+	case syntax.OpConcat:
+		total := 0
+		for _, sub := range node.Sub {
+			total += regexTreeMinLen(sub)
+		}
+		return total
+	case syntax.OpAlternate:
+		best := -1
+		for _, sub := range node.Sub {
+			length := regexTreeMinLen(sub)
+			if best < 0 || length < best {
+				best = length
+			}
+		}
+		return best
+	default:
+		return 0
+	}
 }
 
 // ProtocolRepository supplies the Protocols considered during one lookup.
@@ -59,9 +183,9 @@ func LookupProtocol(
 	}
 
 	type candidate struct {
-		result      ProtocolResult
-		priority    int32
-		protocolDex int
+		result        ProtocolResult
+		priority      int32
+		protocolIndex int
 	}
 	matches := make([]candidate, 0)
 	for protocolIndex := range protocols {
@@ -71,6 +195,9 @@ func LookupProtocol(
 		}
 		for _, rule := range protocol.Spec.Rules {
 			matched, matchErr := MatchProtocolRule(payload, rule)
+			if errors.Is(matchErr, ErrIncompletePayload) {
+				continue
+			}
 			if matchErr != nil {
 				return nil, fmt.Errorf("match protocol %s/%s: %w", protocol.Namespace, protocol.Name, matchErr)
 			}
@@ -78,9 +205,9 @@ func LookupProtocol(
 				continue
 			}
 			matches = append(matches, candidate{
-				result:      ProtocolResult{Protocol: protocol, Rule: rule},
-				priority:    rulePriority(rule),
-				protocolDex: protocolIndex,
+				result:        ProtocolResult{Protocol: protocol, Rule: &rule},
+				priority:      rulePriority(rule),
+				protocolIndex: protocolIndex,
 			})
 			break
 		}
@@ -93,7 +220,7 @@ func LookupProtocol(
 		if matches[left].priority != matches[right].priority {
 			return matches[left].priority < matches[right].priority
 		}
-		return matches[left].protocolDex < matches[right].protocolDex
+		return matches[left].protocolIndex < matches[right].protocolIndex
 	})
 	result := matches[0].result
 	return &result, nil
@@ -101,48 +228,14 @@ func LookupProtocol(
 
 // MatchProtocolRule reports whether a sniffed payload satisfies one rule.
 func MatchProtocolRule(payload []byte, rule v1alpha1.ProtocolRule) (bool, error) {
-	expected, err := decodeRuleValue(rule)
+	compiled, err := CompileProtocolRules(&v1alpha1.Protocol{
+		ObjectMeta: metav1.ObjectMeta{Name: "adhoc"},
+		Spec:       v1alpha1.ProtocolSpec{Rules: []v1alpha1.ProtocolRule{rule}},
+	})
 	if err != nil {
 		return false, err
 	}
-	for index := range rule.RequireBinary {
-		matched, err := matchBinaryQualifier(payload, rule.RequireBinary[index])
-		if err != nil {
-			return false, fmt.Errorf("binary qualifier %d: %w", index, err)
-		}
-		if !matched {
-			return false, nil
-		}
-	}
-
-	switch rule.Kind {
-	case v1alpha1.ProtocolMatchPrefix:
-		if rule.CaseInsensitive != nil && *rule.CaseInsensitive {
-			return bytes.EqualFold(payload[:min(len(expected), len(payload))], expected[:min(len(expected), len(payload))]) && len(payload) >= len(expected), nil
-		}
-		return bytes.HasPrefix(payload, expected), nil
-	case v1alpha1.ProtocolMatchMagic:
-		offset := int32(0)
-		if rule.Offset != nil {
-			offset = *rule.Offset
-		}
-		if offset > int32(len(payload)) {
-			return false, nil
-		}
-		return bytes.HasPrefix(payload[offset:], expected), nil
-	case v1alpha1.ProtocolMatchRegex:
-		expression := string(expected)
-		if rule.CaseInsensitive != nil && *rule.CaseInsensitive {
-			expression = "(?i)" + expression
-		}
-		compiled, err := regexp.Compile(expression)
-		if err != nil {
-			return false, fmt.Errorf("compile regex: %w", err)
-		}
-		return compiled.Match(payload), nil
-	default:
-		return false, fmt.Errorf("unknown protocol match kind %q", rule.Kind)
-	}
+	return matchCompiledRule(payload, &compiled[0])
 }
 
 func matchBinaryQualifier(payload []byte, qualifier v1alpha1.BinaryRuleQualifier) (bool, error) {

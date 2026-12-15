@@ -44,11 +44,13 @@ type TCPHandler struct {
 }
 
 type tapReadCloser struct {
-	source io.Reader
-	stream RawTapStream
-	policy v1alpha1.FailurePolicy
-	limit  int
-	buffer []byte
+	source  io.Reader
+	stream  RawTapStream
+	policy  v1alpha1.FailurePolicy
+	limit   int
+	buffer  []byte
+	dropped bool
+	failure error
 }
 
 func (reader *tapReadCloser) setPrefix(prefix []byte) error {
@@ -67,13 +69,17 @@ func (reader *tapReadCloser) Read(payload []byte) (int, error) {
 		return readCount, err
 	}
 
-	if writeErr := reader.deliver(payload[:readCount]); writeErr != nil {
+	writeErr := reader.deliver(payload[:readCount])
+	if writeErr != nil && reader.policy == v1alpha1.FailurePolicyFail {
 		return readCount, writeErr
 	}
 	return readCount, err
 }
 
 func (reader *tapReadCloser) deliver(payload []byte) error {
+	if reader.dropped {
+		return nil
+	}
 	if len(reader.buffer) > 0 {
 		if _, err := reader.stream.Write(reader.buffer); err != nil {
 			return reader.bufferFailed(err, reader.buffer)
@@ -87,19 +93,31 @@ func (reader *tapReadCloser) deliver(payload []byte) error {
 }
 
 func (reader *tapReadCloser) bufferFailed(writeErr error, payload []byte) error {
-	if reader.policy != v1alpha1.FailurePolicyBuffer {
-		return writeErr
+	if reader.policy == v1alpha1.FailurePolicyIgnore {
+		return nil
 	}
-	for _, chunk := range [][]byte{reader.buffer, payload} {
-		if len(reader.buffer)+len(chunk) > reader.limit {
-			return fmt.Errorf("raw tap buffer limit exceeded: %w", writeErr)
+	if reader.policy == v1alpha1.FailurePolicyBuffer {
+		if appendErr := reader.appendBuffered(payload); appendErr != nil {
+			reader.dropped = true
+			reader.failure = appendErr
 		}
-		reader.buffer = append(reader.buffer, chunk...)
+		return nil
 	}
+	return writeErr
+}
+
+func (reader *tapReadCloser) appendBuffered(payload []byte) error {
+	if len(reader.buffer)+len(payload) > reader.limit {
+		return fmt.Errorf("raw tap buffer limit exceeded: %d + %d > %d", len(reader.buffer), len(payload), reader.limit)
+	}
+	reader.buffer = append(reader.buffer, payload...)
 	return nil
 }
 
 func (reader *tapReadCloser) flushBuffer() error {
+	if reader.dropped {
+		return reader.failure
+	}
 	if len(reader.buffer) == 0 {
 		return nil
 	}
@@ -118,7 +136,7 @@ func (reader *tapReadCloser) Close() error {
 	return err
 }
 
-func (handler *TCPHandler) handle(ctx context.Context, connection io.ReadCloser) error {
+func (handler *TCPHandler) handle(ctx context.Context, connection io.ReadCloser) (resultErr error) {
 	if handler == nil {
 		return fmt.Errorf("tcp handler is nil")
 	}
@@ -129,14 +147,19 @@ func (handler *TCPHandler) handle(ctx context.Context, connection io.ReadCloser)
 		return fmt.Errorf("parser dialer is nil")
 	}
 	if handler.Tap != nil && handler.TapPolicy == "" {
-		handler.TapPolicy = v1alpha1.FailurePolicyIgnore
+		return fmt.Errorf("tap policy must be set when a tap backend is configured")
 	}
 
 	tapReader, tapCleanup, tapErr := handler.openTap(ctx, connection)
 	if tapErr != nil {
 		return tapErr
 	}
-	defer tapCleanup()
+	defer func() {
+		closeErr := tapCleanup()
+		if closeErr != nil && resultErr == nil && handler.TapPolicy == v1alpha1.FailurePolicyFail {
+			resultErr = fmt.Errorf("close fail-closed raw tap: %w", closeErr)
+		}
+	}()
 
 	namespace := handler.Namespace
 	if namespace == "" {
@@ -150,7 +173,10 @@ func (handler *TCPHandler) handle(ctx context.Context, connection io.ReadCloser)
 		return ErrProtocolRejected
 	}
 	if err := tapReader.setPrefix(result.Buffer); err != nil {
-		return err
+		if handler.TapPolicy == v1alpha1.FailurePolicyFail {
+			return err
+		}
+		_ = err
 	}
 
 	destination, err := handler.Dialer.DialParser(ctx, result.Protocol)
@@ -185,9 +211,9 @@ func (handler *TCPHandler) HandleTCP(ctx context.Context, connection net.Conn) e
 	return handler.handle(ctx, connection)
 }
 
-func (handler *TCPHandler) openTap(ctx context.Context, source io.Reader) (*tapReadCloser, func(), error) {
+func (handler *TCPHandler) openTap(ctx context.Context, source io.Reader) (*tapReadCloser, func() error, error) {
 	if handler.Tap == nil {
-		return nil, func() {}, nil
+		return nil, func() error { return nil }, nil
 	}
 
 	timeout := handler.TapTimeout
@@ -199,18 +225,18 @@ func (handler *TCPHandler) openTap(ctx context.Context, source io.Reader) (*tapR
 	cancel()
 	if err != nil {
 		if handler.TapPolicy == v1alpha1.FailurePolicyIgnore {
-			return nil, func() {}, nil
+			return nil, func() error { return nil }, nil
 		}
 		if handler.TapPolicy == v1alpha1.FailurePolicyFail {
-			return nil, func() {}, fmt.Errorf("connect fail-closed raw tap: %w", err)
+			return nil, func() error { return nil }, fmt.Errorf("connect fail-closed raw tap: %w", err)
 		}
-		return nil, func() {}, fmt.Errorf("connect raw tap with %s policy: %w", handler.TapPolicy, err)
+		return nil, func() error { return nil }, fmt.Errorf("connect raw tap with %s policy: %w", handler.TapPolicy, err)
 	}
 
 	if connection, canSetDeadline := stream.(interface{ SetWriteDeadline(time.Time) error }); canSetDeadline {
 		if err := connection.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
 			_ = stream.Close()
-			return nil, func() {}, fmt.Errorf("set raw tap write deadline: %w", err)
+			return nil, func() error { return nil }, fmt.Errorf("set raw tap write deadline: %w", err)
 		}
 	}
 
@@ -220,9 +246,5 @@ func (handler *TCPHandler) openTap(ctx context.Context, source io.Reader) (*tapR
 		policy: handler.TapPolicy,
 		limit:  1024 * 1024,
 	}
-	return tapReader, func() {
-		if err := tapReader.Close(); err != nil && handler.TapPolicy == v1alpha1.FailurePolicyFail {
-			_ = err
-		}
-	}, nil
+	return tapReader, tapReader.Close, nil
 }
