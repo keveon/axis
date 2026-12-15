@@ -121,7 +121,7 @@ Pipeline 必须声明至少一个 sink；纯 raw tap Pipeline 不是当前支持
 ### 3.2 Pipeline 示例
 
 ```yaml
-apiVersion: axis.io/v1alpha1
+apiVersion: axis.keveon.com/v1alpha1
 kind: Pipeline
 metadata:
   name: sensor-ingest

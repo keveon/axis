@@ -14,7 +14,7 @@ func validProtocol() *v1alpha1.Protocol {
 	priority := int32(10)
 	return &v1alpha1.Protocol{
 		TypeMeta: metav1.TypeMeta{
-			APIVersion: "axis.io/v1alpha1",
+			APIVersion: "axis.keveon.com/v1alpha1",
 			Kind:       "Protocol",
 		},
 		ObjectMeta: metav1.ObjectMeta{
@@ -45,7 +45,7 @@ func validProtocol() *v1alpha1.Protocol {
 func validPipeline() *v1alpha1.Pipeline {
 	return &v1alpha1.Pipeline{
 		TypeMeta: metav1.TypeMeta{
-			APIVersion: "axis.io/v1alpha1",
+			APIVersion: "axis.keveon.com/v1alpha1",
 			Kind:       "Pipeline",
 		},
 		ObjectMeta: metav1.ObjectMeta{
