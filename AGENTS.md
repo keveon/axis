@@ -209,7 +209,7 @@ axis/
 
 | 项目 | 要求 |
 |---|---|
-| Go 版本 | Go 1.22+（当前 `go.mod` 使用 1.26.4） |
+| Go 版本 | Go 1.22+（当前 `go.mod` 使用 1.27.0） |
 | Module | `github.com/keveon/axis` |
 | 依赖管理 | Go Modules |
 | 格式 | `gofmt` 通过 |
