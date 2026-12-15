@@ -4,9 +4,9 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.19.0
-  name: pipelines.axis.io
+  name: pipelines.axis.keveon.com
 spec:
-  group: axis.io
+  group: axis.keveon.com
   names:
     categories:
     - axis
