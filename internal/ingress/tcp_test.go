@@ -1,0 +1,195 @@
+package ingress_test
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/keveon/axis/internal/apis/v1alpha1"
+	"github.com/keveon/axis/internal/ingress"
+)
+
+type recordingDialer struct {
+	connection net.Conn
+	err        error
+}
+
+func (dialer *recordingDialer) DialParser(context.Context, *v1alpha1.Protocol) (net.Conn, error) {
+	return dialer.connection, dialer.err
+}
+
+type pipeTap struct {
+	connection net.Conn
+	err        error
+}
+
+func (tap *pipeTap) Connect(context.Context) (ingress.RawTapStream, error) {
+	return tap.connection, tap.err
+}
+
+func TestTCPHandlerPreservesSniffedBytesAndOrder(t *testing.T) {
+	var parserSink bytes.Buffer
+	var tapSink bytes.Buffer
+	request := strings.NewReader("SENSORBODY")
+	ingressConnection := readWriteNopCloser{Reader: request, Writer: io.Discard}
+
+	handler := &ingress.TCPHandler{
+		Repository: ingress.NewStaticProtocolRepository(protocol("default", "sensor", "SENSOR", 1, 4096)),
+		Namespace:  "default",
+		Dialer:     &recordingDialer{connection: testNetConn{Writer: &parserSink}},
+		Tap:        &pipeTap{connection: testNetConn{Writer: &tapSink}},
+		TapPolicy:  v1alpha1.FailurePolicyBuffer,
+	}
+	if err := handler.HandleTCPReader(context.Background(), ingressConnection); err != nil {
+		t.Fatalf("HandleTCPReader() = %v", err)
+	}
+	if request.Len() != 0 {
+		t.Fatalf("ingress source retained %d bytes", request.Len())
+	}
+	if parserSink.String() != "SENSORBODY" {
+		t.Fatalf("parser payload = %q, want %q", parserSink.String(), "SENSORBODY")
+	}
+	if tapSink.String() != "SENSORBODY" {
+		t.Fatalf("tap payload = %q, want %q", tapSink.String(), "SENSORBODY")
+	}
+}
+
+func TestTCPHandlerRejectsSniffTimeout(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen sniff timeout server = %v", err)
+	}
+	defer listener.Close()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		connection, acceptErr := listener.Accept()
+		if acceptErr == nil {
+			accepted <- connection
+		}
+	}()
+	client, err := net.Dial(listener.Addr().Network(), listener.Addr().String())
+	if err != nil {
+		t.Fatalf("dial sniff timeout server = %v", err)
+	}
+	defer client.Close()
+	ingressConnection := <-accepted
+	defer ingressConnection.Close()
+
+	handler := &ingress.TCPHandler{
+		Repository: ingress.NewStaticProtocolRepository(protocol("default", "sensor", "SENSOR", 1, 4096)),
+		Namespace:  "default",
+		Dialer:     &recordingDialer{},
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- handler.HandleTCP(context.Background(), ingressConnection)
+	}()
+
+	select {
+	case err := <-done:
+		if err != ingress.ErrProtocolRejected {
+			t.Fatalf("HandleTCP() = %v, want %v", err, ingress.ErrProtocolRejected)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("sniff timeout did not complete")
+	}
+}
+
+func TestTCPHandlerIgnoresTapFailure(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen ingress server = %v", err)
+	}
+	defer listener.Close()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		connection, acceptErr := listener.Accept()
+		if acceptErr == nil {
+			accepted <- connection
+		}
+	}()
+	client, err := net.Dial(listener.Addr().Network(), listener.Addr().String())
+	if err != nil {
+		t.Fatalf("dial ingress server = %v", err)
+	}
+	defer client.Close()
+	ingressConnection := <-accepted
+	defer ingressConnection.Close()
+
+	var parserSink bytes.Buffer
+
+	handler := &ingress.TCPHandler{
+		Repository: ingress.NewStaticProtocolRepository(protocol("default", "sensor", "SENSOR", 1, 4096)),
+		Namespace:  "default",
+		Dialer:     &recordingDialer{connection: testNetConn{Writer: &parserSink}},
+		Tap:        &pipeTap{err: assertError("tap connect failed")},
+		TapPolicy:  v1alpha1.FailurePolicyIgnore,
+	}
+	go func() {
+		_ = handler.HandleTCP(context.Background(), ingressConnection)
+	}()
+	if _, err := client.Write([]byte("SENSORBODY")); err != nil {
+		t.Fatalf("write request = %v", err)
+	}
+	if err := client.Close(); err != nil {
+		t.Fatalf("close request = %v", err)
+	}
+
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) && parserSink.String() != "SENSORBODY" {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if parserSink.String() != "SENSORBODY" {
+		t.Fatalf("parser payload = %q, want %q", parserSink.String(), "SENSORBODY")
+	}
+}
+
+type readWriteNopCloser struct {
+	io.Reader
+	io.Writer
+}
+
+func (connection readWriteNopCloser) Close() error {
+	return nil
+}
+
+type testNetConn struct {
+	io.Reader
+	io.Writer
+}
+
+func (connection testNetConn) Read(payload []byte) (int, error) {
+	return connection.Reader.Read(payload)
+}
+
+func (connection testNetConn) Write(payload []byte) (int, error) {
+	return connection.Writer.Write(payload)
+}
+
+func (connection testNetConn) Close() error {
+	return nil
+}
+
+func (connection testNetConn) LocalAddr() net.Addr {
+	return nil
+}
+
+func (connection testNetConn) RemoteAddr() net.Addr {
+	return nil
+}
+
+func (connection testNetConn) SetDeadline(time.Time) error {
+	return nil
+}
+
+func (connection testNetConn) SetReadDeadline(time.Time) error {
+	return nil
+}
+
+func (connection testNetConn) SetWriteDeadline(time.Time) error {
+	return nil
+}
