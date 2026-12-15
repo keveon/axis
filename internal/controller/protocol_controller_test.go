@@ -62,6 +62,9 @@ func TestProtocolReconciler(t *testing.T) {
 	if result.Requeue {
 		t.Fatal("success Protocol unexpectedly requested requeue")
 	}
+	if result.RequeueAfter != referenceCheckInterval {
+		t.Fatalf("RequeueAfter = %s, want %s", result.RequeueAfter, referenceCheckInterval)
+	}
 	assertProtocolConditions(t, ctx, testClient, request, map[string]metav1.ConditionStatus{
 		ProtocolRulesValidCondition:     metav1.ConditionTrue,
 		ProtocolParserResolvedCondition: metav1.ConditionTrue,
@@ -100,6 +103,37 @@ func TestProtocolReconciler(t *testing.T) {
 		ProtocolRulesValidCondition: metav1.ConditionTrue,
 	})
 	assertReady(t, ctx, testClient, request, metav1.ConditionFalse, ProtocolParserNotFoundReason)
+
+	var before axisv1alpha1.Protocol
+	if err := testClient.Get(ctx, types.NamespacedName{Namespace: "axis-test", Name: "success"}, &before); err != nil {
+		t.Fatalf("get success Protocol: %v", err)
+	}
+	if err := testClient.Delete(ctx, &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "parser", Namespace: "axis-test"},
+	}); err != nil {
+		t.Fatalf("delete parser Service: %v", err)
+	}
+	reconcileProtocol(t, ctx, protocolReconciler, types.NamespacedName{Namespace: "axis-test", Name: "success"})
+	assertProtocolConditions(t, ctx, testClient, types.NamespacedName{Namespace: "axis-test", Name: "success"}, map[string]metav1.ConditionStatus{
+		ProtocolParserResolvedCondition: metav1.ConditionFalse,
+	})
+	assertReady(t, ctx, testClient, types.NamespacedName{Namespace: "axis-test", Name: "success"}, metav1.ConditionFalse, ProtocolParserNotFoundReason)
+
+	var after axisv1alpha1.Protocol
+	if err := testClient.Get(ctx, types.NamespacedName{Namespace: "axis-test", Name: "success"}, &after); err != nil {
+		t.Fatalf("get success Protocol after deletion: %v", err)
+	}
+	for _, conditionType := range []string{ProtocolRulesValidCondition} {
+		beforeCondition := findCondition(before.Status.Conditions, conditionType)
+		afterCondition := findCondition(after.Status.Conditions, conditionType)
+		if beforeCondition == nil || afterCondition == nil {
+			t.Fatalf("condition %s missing", conditionType)
+		}
+		if !beforeCondition.LastTransitionTime.Equal(&afterCondition.LastTransitionTime) {
+			t.Fatalf("condition %s LastTransitionTime changed from %s to %s without a status change",
+				conditionType, beforeCondition.LastTransitionTime, afterCondition.LastTransitionTime)
+		}
+	}
 }
 
 func assertProtocolConditions(

@@ -124,7 +124,7 @@ func TestPipelineInvalidReferenceEvent(t *testing.T) {
 		},
 	}
 	reconciler := &PipelineReconciler{Recorder: record.NewFakeRecorder(1)}
-	builder := newConditionBuilder(pipeline.Generation)
+	builder := newConditionBuilder(pipeline.Generation, nil)
 
 	if reconciler.resolveIngress(context.Background(), pipeline, builder) {
 		t.Fatal("invalid ingress unexpectedly resolved")

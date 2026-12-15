@@ -14,7 +14,10 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	axisv1alpha1 "github.com/keveon/axis/internal/apis/v1alpha1"
 )
@@ -49,7 +52,7 @@ type PipelineReconciler struct {
 // +kubebuilder:rbac:groups=axis.keveon.com,resources=pipelines,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=axis.keveon.com,resources=pipelines/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=axis.keveon.com,resources=pipelines/finalizers,verbs=update
-// +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch
+// +kubebuilder:rbac:groups=core,resources=secrets,verbs=get
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways,verbs=get;list;watch
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=tcproutes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=udproutes,verbs=get;list;watch
@@ -68,21 +71,11 @@ func (reconciler *PipelineReconciler) Reconcile(ctx context.Context, request ctr
 
 	status := pipeline.DeepCopy().Status
 	status.ObservedGeneration = pipeline.Generation
-	builder := newConditionBuilder(pipeline.Generation)
+	builder := newConditionBuilder(pipeline.Generation, status.Conditions)
 
-	if !reconciler.resolveIngress(ctx, &pipeline, builder) {
-		return reconciler.finishPipeline(ctx, &pipeline, &status, builder, logger)
-	}
-	builder.set(PipelineIngressResolvedCondition, metav1.ConditionTrue, PipelineIngressResolvedReason, "Gateway and route references resolved")
-
-	if !reconciler.resolveProtocol(ctx, &pipeline, builder) {
-		return reconciler.finishPipeline(ctx, &pipeline, &status, builder, logger)
-	}
-
-	if !reconciler.resolveSinks(ctx, &pipeline, builder) {
-		return reconciler.finishPipeline(ctx, &pipeline, &status, builder, logger)
-	}
-
+	reconciler.resolveIngress(ctx, &pipeline, builder)
+	reconciler.resolveProtocol(ctx, &pipeline, builder)
+	reconciler.resolveSinks(ctx, &pipeline, builder)
 	return reconciler.finishPipeline(ctx, &pipeline, &status, builder, logger)
 }
 
@@ -123,6 +116,7 @@ func (reconciler *PipelineReconciler) resolveIngress(
 			return false
 		}
 	}
+	builder.set(PipelineIngressResolvedCondition, metav1.ConditionTrue, PipelineIngressResolvedReason, "Gateway and route references resolved")
 	return true
 }
 
@@ -249,7 +243,7 @@ func (reconciler *PipelineReconciler) finishPipeline(
 		return ctrl.Result{}, fmt.Errorf("patch Pipeline status: %w", err)
 	}
 	logger.Info("reconciled Pipeline")
-	return ctrl.Result{}, nil
+	return ctrl.Result{RequeueAfter: referenceCheckInterval}, nil
 }
 
 func (reconciler *PipelineReconciler) patchStatus(
@@ -269,10 +263,91 @@ func (reconciler *PipelineReconciler) SetupWithManager(manager ctrl.Manager) err
 	if reconciler.Recorder == nil {
 		reconciler.Recorder = manager.GetEventRecorderFor("pipeline-controller")
 	}
-	return ctrl.NewControllerManagedBy(manager).
+	if err := ctrl.NewControllerManagedBy(manager).
 		Named("pipeline-controller").
 		For(&axisv1alpha1.Pipeline{}, builder.WithPredicates(generationChangedPredicate())).
-		Complete(reconciler)
+		Watches(
+			&axisv1alpha1.Protocol{},
+			handler.EnqueueRequestsFromMapFunc(reconciler.pipelinesReferencingProtocol),
+		).
+		Watches(
+			&gatewayv1.Gateway{},
+			handler.EnqueueRequestsFromMapFunc(reconciler.pipelinesReferencingGateway),
+			builder.WithPredicates(generationChangedPredicate()),
+		).
+		Watches(
+			&gatewayv1.TCPRoute{},
+			handler.EnqueueRequestsFromMapFunc(reconciler.pipelinesReferencingGatewayRoute),
+			builder.WithPredicates(generationChangedPredicate()),
+		).
+		Complete(reconciler); err != nil {
+		return err
+	}
+	return nil
+}
+
+// pipelinesReferencingProtocol maps a Protocol event to Pipelines in the same
+// namespace whose parse reference points at that Protocol.
+func (reconciler *PipelineReconciler) pipelinesReferencingProtocol(
+	ctx context.Context,
+	protocol client.Object,
+) []reconcile.Request {
+	var pipelines axisv1alpha1.PipelineList
+	if err := reconciler.List(ctx, &pipelines, client.InNamespace(protocol.GetNamespace())); err != nil {
+		return nil
+	}
+	var requests []reconcile.Request
+	for _, pipeline := range pipelines.Items {
+		if pipeline.Spec.Parse != nil && pipeline.Spec.Parse.ProtocolRef == protocol.GetName() {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&pipeline)})
+		}
+	}
+	return requests
+}
+
+// pipelinesReferencingGateway maps a Gateway event to Pipelines in the same
+// namespace whose ingress references that Gateway.
+func (reconciler *PipelineReconciler) pipelinesReferencingGateway(
+	ctx context.Context,
+	gateway client.Object,
+) []reconcile.Request {
+	return reconciler.pipelinesReferencingRouteLike(ctx, gateway, "Gateway")
+}
+
+// pipelinesReferencingGatewayRoute maps a TCPRoute event to Pipelines in the
+// same namespace whose ingress route references that TCPRoute.
+func (reconciler *PipelineReconciler) pipelinesReferencingGatewayRoute(
+	ctx context.Context,
+	route client.Object,
+) []reconcile.Request {
+	return reconciler.pipelinesReferencingRouteLike(ctx, route, "TCPRoute")
+}
+
+func (reconciler *PipelineReconciler) pipelinesReferencingRouteLike(
+	ctx context.Context,
+	object client.Object,
+	kind string,
+) []reconcile.Request {
+	var pipelines axisv1alpha1.PipelineList
+	if err := reconciler.List(ctx, &pipelines, client.InNamespace(object.GetNamespace())); err != nil {
+		return nil
+	}
+	var requests []reconcile.Request
+	for _, pipeline := range pipelines.Items {
+		ingress := pipeline.Spec.Ingress
+		var reference axisv1alpha1.ObjectReference
+		switch kind {
+		case "Gateway":
+			reference = ingress.Gateway
+		default:
+			reference = ingress.Route
+		}
+		if reference.Kind == kind && reference.Name == object.GetName() &&
+			referenceNamespace(pipeline.Namespace, reference.Namespace) == object.GetNamespace() {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&pipeline)})
+		}
+	}
+	return requests
 }
 
 func validRouteKind(apiGroup string, kind string) bool {

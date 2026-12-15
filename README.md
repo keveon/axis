@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://golang.org" title="Go"><img src="https://img.shields.io/badge/Go-1.26-00ADD8?logo=go" alt="Go Version"/></a>
+  <a href="https://golang.org" title="Go"><img src="https://img.shields.io/badge/Go-1.27-00ADD8?logo=go" alt="Go Version"/></a>
   <a href="https://www.mozilla.org/en-US/MPL/2.0/" title="License"><img src="https://img.shields.io/badge/License-MPL--2.0-orange" alt="License MPL-2.0"/></a>
   <a href="https://github.com/keveon/axis/releases" title="Release"><img src="https://img.shields.io/github/v/release/keveon/axis?color=green" alt="Release"/></a>
 </p>

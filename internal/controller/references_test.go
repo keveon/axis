@@ -2,6 +2,7 @@ package controller
 
 import (
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -127,5 +128,37 @@ func TestReadyCondition(t *testing.T) {
 	}
 	if ready.ObservedGeneration != generation {
 		t.Fatalf("observedGeneration = %d, want %d", ready.ObservedGeneration, generation)
+	}
+}
+
+func TestConditionBuilderPreservesTransitionTime(t *testing.T) {
+	transition := metav1.NewTime(time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC))
+	current := []metav1.Condition{{
+		Type:               ProtocolRulesValidCondition,
+		Status:             metav1.ConditionTrue,
+		Reason:             ProtocolRulesValidReason,
+		Message:            "all identification rules compiled",
+		ObservedGeneration: 1,
+		LastTransitionTime: transition,
+	}}
+
+	unchanged := newConditionBuilder(2, current)
+	unchanged.set(ProtocolRulesValidCondition, metav1.ConditionTrue, ProtocolRulesValidReason, "all identification rules compiled")
+	condition := findCondition(unchanged.conditions, ProtocolRulesValidCondition)
+	if condition == nil {
+		t.Fatal("RulesValid condition missing")
+	}
+	if condition.ObservedGeneration != 2 {
+		t.Fatalf("observedGeneration = %d, want 2", condition.ObservedGeneration)
+	}
+	if !condition.LastTransitionTime.Equal(&transition) {
+		t.Fatalf("LastTransitionTime = %s, want %s preserved for unchanged status", condition.LastTransitionTime, transition)
+	}
+
+	changed := newConditionBuilder(3, current)
+	changed.set(ProtocolRulesValidCondition, metav1.ConditionFalse, ProtocolRulesInvalidReason, "invalid")
+	condition = findCondition(changed.conditions, ProtocolRulesValidCondition)
+	if condition.LastTransitionTime.Equal(&transition) {
+		t.Fatalf("LastTransitionTime = %s, want it updated for changed status", condition.LastTransitionTime)
 	}
 }

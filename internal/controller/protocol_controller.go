@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -13,12 +14,18 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	axisv1alpha1 "github.com/keveon/axis/internal/apis/v1alpha1"
 	"github.com/keveon/axis/internal/ingress"
 )
+
+// referenceCheckInterval bounds how long a reference may stay stale between
+// change events, covering referenced kinds the controllers do not watch.
+const referenceCheckInterval = 5 * time.Minute
 
 const (
 	ProtocolRulesValidCondition = "RulesValid"
@@ -57,7 +64,7 @@ func (reconciler *ProtocolReconciler) Reconcile(ctx context.Context, request ctr
 
 	status := protocol.DeepCopy().Status
 	status.ObservedGeneration = protocol.Generation
-	builder := newConditionBuilder(protocol.Generation)
+	builder := newConditionBuilder(protocol.Generation, status.Conditions)
 
 	if _, err := ingress.CompileProtocolRules(&protocol); err != nil {
 		builder.set(ProtocolRulesValidCondition, metav1.ConditionFalse, ProtocolRulesInvalidReason, "%s", err.Error())
@@ -67,7 +74,7 @@ func (reconciler *ProtocolReconciler) Reconcile(ctx context.Context, request ctr
 		if err := reconciler.patchStatus(ctx, &protocol, status); err != nil {
 			return ctrl.Result{}, fmt.Errorf("patch Protocol status: %w", err)
 		}
-		return ctrl.Result{}, nil
+		return ctrl.Result{RequeueAfter: referenceCheckInterval}, nil
 	}
 	builder.set(ProtocolRulesValidCondition, metav1.ConditionTrue, ProtocolRulesValidReason, "all identification rules compiled")
 
@@ -101,7 +108,7 @@ func (reconciler *ProtocolReconciler) Reconcile(ctx context.Context, request ctr
 		return ctrl.Result{}, fmt.Errorf("patch Protocol status: %w", err)
 	}
 	logger.Info("reconciled Protocol")
-	return ctrl.Result{}, nil
+	return ctrl.Result{RequeueAfter: referenceCheckInterval}, nil
 }
 
 // SetupWithManager registers the Protocol controller with manager.
@@ -112,7 +119,32 @@ func (reconciler *ProtocolReconciler) SetupWithManager(manager ctrl.Manager) err
 	return ctrl.NewControllerManagedBy(manager).
 		Named("protocol-controller").
 		For(&axisv1alpha1.Protocol{}, builder.WithPredicates(generationChangedPredicate())).
+		Watches(
+			&corev1.Service{},
+			handler.EnqueueRequestsFromMapFunc(reconciler.protocolsReferencingService),
+			builder.WithPredicates(generationChangedPredicate()),
+		).
 		Complete(reconciler)
+}
+
+// protocolsReferencingService maps a Service event to the Protocols in the
+// same namespace whose parser reference points at that Service.
+func (reconciler *ProtocolReconciler) protocolsReferencingService(
+	ctx context.Context,
+	service client.Object,
+) []reconcile.Request {
+	var protocols axisv1alpha1.ProtocolList
+	if err := reconciler.List(ctx, &protocols, client.InNamespace(service.GetNamespace())); err != nil {
+		return nil
+	}
+	var requests []reconcile.Request
+	for _, protocol := range protocols.Items {
+		parser := protocol.Spec.Parser
+		if parser.Name == service.GetName() && referenceNamespace(protocol.Namespace, parser.Namespace) == service.GetNamespace() {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&protocol)})
+		}
+	}
+	return requests
 }
 
 func (reconciler *ProtocolReconciler) patchStatus(

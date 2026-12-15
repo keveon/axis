@@ -15,8 +15,17 @@ type conditionBuilder struct {
 	conditions         []metav1.Condition
 }
 
-func newConditionBuilder(observedGeneration int64) *conditionBuilder {
-	return &conditionBuilder{observedGeneration: observedGeneration}
+// newConditionBuilder seeds the builder with the current non-Ready conditions
+// so LastTransitionTime is preserved when a condition's status is unchanged.
+func newConditionBuilder(observedGeneration int64, current []metav1.Condition) *conditionBuilder {
+	builder := &conditionBuilder{observedGeneration: observedGeneration}
+	for _, condition := range current {
+		if condition.Type == ConditionReady {
+			continue
+		}
+		builder.conditions = append(builder.conditions, condition)
+	}
+	return builder
 }
 
 func (builder *conditionBuilder) set(
@@ -27,11 +36,10 @@ func (builder *conditionBuilder) set(
 	messageArguments ...any,
 ) {
 	builder.setCondition(metav1.Condition{
-		Type:               conditionType,
-		Status:             status,
-		ObservedGeneration: builder.observedGeneration,
-		Reason:             reason,
-		Message:            fmt.Sprintf(messageFormat, messageArguments...),
+		Type:    conditionType,
+		Status:  status,
+		Reason:  reason,
+		Message: fmt.Sprintf(messageFormat, messageArguments...),
 	})
 }
 
