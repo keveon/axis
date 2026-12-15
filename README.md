@@ -115,7 +115,7 @@ PostgreSQL 写入和 outbox 写入同事务提交。MySQL、HTTP 或订阅者只
 ## 示例
 
 ```yaml
-apiVersion: axis.io/v1alpha1
+apiVersion: axis.keveon.com/v1alpha1
 kind: Pipeline
 metadata:
   name: sensor-ingest
