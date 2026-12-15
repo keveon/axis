@@ -1,0 +1,19 @@
+apiVersion: axis.keveon.com/v1alpha1
+kind: Protocol
+metadata:
+  name: nwjc
+spec:
+  rules:
+    - kind: Magic
+      value: "fn4="
+      encoding: Base64
+      priority: 100
+      requireBinary:
+        - offset: 2
+          value: "3Q=="
+          length: 1
+  bufferSize: 4096
+  matchTimeout: 2s
+  parser:
+    name: nwjc-parser
+    port: 9502

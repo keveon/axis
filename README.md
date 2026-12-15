@@ -87,7 +87,17 @@ Gateway Listener
   → 事件 topic
 ```
 
-共享端口由 Axis Ingress 缓冲前 N 字节并完成协议嗅探。固定端口已经能唯一确定协议时，可以直接指向 Parser Service。TCP 嗅探产生的缓冲字节会与剩余流一起交给 Parser。
+共享端口由 Axis Ingress 缓冲前 N 字节并完成协议嗅探。`Protocol` 规则支持 Text/Base64 编码、Magic、Prefix、Regex、大小写和优先级；规则错误会在匹配时返回，用于暴露配置或运行时问题。`requireBinary` 可在帧头规则命中后限定固定帧偏移的原始字节，用于区分共享帧头的协议变体。固定端口已经能唯一确定协议时，可以直接指向 Parser Service。
+
+`MatchTimeout` 到期且没有规则命中时，连接进入显式拒绝路径。TCP 嗅探产生的缓冲字节会与剩余流一起、按原始顺序交给 Parser。`Pipeline.spec.taps` 在嗅探前后都会收到完整原始流；`Ignore` 失败不阻塞主链路，`Buffer` 在上限内暂存，`Fail` 在辅助流失败时终止主链路。
+
+### 规约识别示例
+
+`examples/protocols` 包含三个识别配置：
+
+- HJ212-2017：ASCII 帧固定以 `##` 开头。
+- SL651-2014 HEX/BCD 帧：固定以 `7E7E` 开头；示例限定标准水文站地址首字节 `00`。
+- 农村污水监测 V1.2（SL651 变体）：同一 `7E7E` 帧头；示例按北京行政区划编码的地址首字节 `0xDD` 限定路由。
 
 ### 本地优先持久化
 

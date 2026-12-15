@@ -1,0 +1,14 @@
+apiVersion: axis.keveon.com/v1alpha1
+kind: Protocol
+metadata:
+  name: hj212-2017
+spec:
+  rules:
+    - kind: Prefix
+      value: "##"
+      priority: 100
+  bufferSize: 4096
+  matchTimeout: 2s
+  parser:
+    name: hj212-parser
+    port: 9201
