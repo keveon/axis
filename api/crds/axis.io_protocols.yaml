@@ -1,0 +1,231 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.19.0
+  name: protocols.axis.io
+spec:
+  group: axis.io
+  names:
+    categories:
+    - axis
+    kind: Protocol
+    listKind: ProtocolList
+    plural: protocols
+    singular: protocol
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=='Ready')].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Protocol is the Axis schema for identifying a payload and selecting its
+          parser. It does not deploy workloads or expose ports.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: ProtocolSpec configures protocol identification and parser
+              dispatch.
+            properties:
+              bufferSize:
+                default: 4096
+                description: BufferSize is the maximum number of payload bytes retained
+                  for matching.
+                format: int32
+                maximum: 1048576
+                minimum: 1
+                type: integer
+              matchTimeout:
+                description: |-
+                  MatchTimeout bounds protocol matching. It must be lower than any ingress
+                  idle timeout.
+                type: string
+              parser:
+                description: Parser points to the Service that receives matched payload
+                  bytes.
+                properties:
+                  name:
+                    description: Name is the Service name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  namespace:
+                    description: Namespace is optional for a Service in the same namespace.
+                    maxLength: 63
+                    minLength: 1
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                    type: string
+                  port:
+                    description: Port is the Parser Service port.
+                    format: int32
+                    maximum: 65535
+                    minimum: 1
+                    type: integer
+                  protocol:
+                    default: TCP
+                    description: |-
+                      Protocol is the transport used by Axis Ingress. TCP is currently the
+                      only supported mode.
+                    enum:
+                    - TCP
+                    type: string
+                required:
+                - name
+                - port
+                type: object
+              rules:
+                description: Rules contains at least one positive detection rule.
+                items:
+                  description: ProtocolRule is one positive match rule for a sniffed
+                    payload.
+                  properties:
+                    caseInsensitive:
+                      default: false
+                      description: CaseInsensitive applies to Text and Regex matching.
+                      type: boolean
+                    encoding:
+                      default: Text
+                      description: Encoding selects how Value is decoded.
+                      enum:
+                      - Text
+                      - Base64
+                      type: string
+                    kind:
+                      description: Kind is the matching strategy.
+                      enum:
+                      - Magic
+                      - Prefix
+                      - Regex
+                      type: string
+                    offset:
+                      description: Offset is the zero-based byte offset used by Magic
+                        matching.
+                      format: int32
+                      maximum: 65535
+                      minimum: 0
+                      type: integer
+                    priority:
+                      default: 100
+                      description: |-
+                        Priority orders detection; lower values run first. Rules with equal
+                        priority retain their declaration order.
+                      format: int32
+                      maximum: 1000000
+                      minimum: 0
+                      type: integer
+                    value:
+                      description: Value contains text bytes or Base64-encoded bytes,
+                        depending on Encoding.
+                      maxLength: 4096
+                      minLength: 1
+                      type: string
+                  required:
+                  - kind
+                  - value
+                  type: object
+                maxItems: 64
+                minItems: 1
+                type: array
+            required:
+            - parser
+            - rules
+            type: object
+          status:
+            description: ProtocolStatus reports reconciliation and detection readiness.
+            properties:
+              conditions:
+                description: Conditions detail parser reachability and schema/configuration
+                  health.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              observedGeneration:
+                description: ObservedGeneration is the generation most recently reconciled.
+                format: int64
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}
