@@ -22,9 +22,9 @@ Axis 采用 **K3s-native Operator** 模型：
 
 Axis 必须能部署在多数节点没有公网的隔离环境：
 
-- 所有镜像、Helm Chart 和 Flux OCI artifact 同步到内网 ZOT。
-- zhcx 集群 ZOT 可作为上游；隔离集群中联网节点运行本地 ZOT，以上游 ZOT 为源。
-- 隔离集群中的 `OCIRepository`、`HelmRepository` 和镜像引用只指向本地 ZOT。
+- 所有镜像、Helm Chart 和 Flux OCI artifact 同步到内部 Registry。
+- 可指定上游 Registry；隔离集群中联网节点运行本地 Registry，从上游同步内容。
+- 隔离集群中的 `OCIRepository`、`HelmRepository` 和镜像引用只指向本地 Registry。
 - 联网节点使用 taint/toleration、`nodeSelector` 和 NetworkPolicy 隔离，只允许特定组件访问公网。
 - cert-manager 控制器本身离线运行；ACME DNS-01 challenge Pod 调度到联网节点。
 - 内部证书使用 cert-manager CA/SelfSigned issuer；只有公网证书使用 Let’s Encrypt DNS-01。
@@ -111,7 +111,7 @@ MySQL Sink / Subscription → persisted topic
 | Parser / Collector 组件 | Deployment、StatefulSet、Service |
 | PostgreSQL 集群和业务数据库 | CNPG `Cluster`、`Database`、相关 Secret |
 | MySQL 等三方凭据 | Secret 或 ExternalSecret |
-| 部署与镜像分发 | Flux、Kustomize、Helm、ZOT |
+| 部署与镜像分发 | Flux、Kustomize、Helm、OCI Registry |
 | 证书 | cert-manager |
 
 `Store` 已废弃。数据库实例、数据库、schema、账号由 CNPG 管理；字段映射和写入语义属于 Pipeline sink。
@@ -246,7 +246,7 @@ docs(README): update K3s-native architecture
 - ProtocolLookup 的缓冲、超时、失败策略和背压是否明确。
 - sink 的重试、幂等、死信和 outbox 语义是否正确。
 - CRD 状态是否能反映实际健康和数据流状态。
-- 隔离环境是否只依赖内网 ZOT。
+- 隔离环境是否只依赖内部 Registry。
 
 ---
 

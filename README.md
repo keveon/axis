@@ -25,7 +25,7 @@ Axis 通过 Kubernetes Operator 编排 IoT 报文的接入、协议识别、解�
 - **Gateway API + Agentgateway** 处理入口和路由。
 - **CNPG** 管理 PostgreSQL。
 - **NATS JetStream** 作为事件链路。
-- **Flux + Kustomize + 内网 ZOT** 支持隔离环境部署。
+- **Flux + Kustomize + 内部 Registry** 支持隔离环境部署。
 - Axis 只保留 `Protocol` 和 `Pipeline` 领域 CRD，后续按需增加 `Subscription`。
 
 > Axis 正在从早期脚手架迁移到 K3s-native 架构。当前仓库尚未包含可用的 Operator 实现。
@@ -70,7 +70,7 @@ Kubernetes 原生资源承担平台基础设施：
 | PostgreSQL | CNPG `Cluster` 和 `Database` |
 | 凭据 | Secret / ExternalSecret |
 | 证书 | cert-manager |
-| 部署 | Flux、Kustomize、Helm、内网 ZOT |
+| 部署 | Flux、Kustomize、Helm、内部 Registry |
 
 `Store`、`Listener`、`Collector`、`Parser`、`Sink`、`Relay` 和 `Synclet` 不再是 Axis CRD。
 
@@ -172,9 +172,9 @@ HTTP sink 允许 `http://`，以便在受控隔离内网中使用。启用 `secr
 
 Axis 面向多数节点没有公网的环境：
 
-1. 所有镜像、Chart 和 Flux OCI artifact 同步到内网 ZOT。
-2. zhcx 集群 ZOT 作为上游；隔离集群的联网节点运行本地 ZOT。
-3. Flux `OCIRepository` 和 `HelmRepository` 只引用本地 ZOT。
+1. 所有镜像、Chart 和 Flux OCI artifact 同步到内部 Registry。
+2. 可指定上游 Registry；隔离集群的联网节点运行本地 Registry 并从上游同步。
+3. Flux `OCIRepository` 和 `HelmRepository` 只引用本地 Registry。
 4. 联网节点通过 taint、`nodeSelector` 和 NetworkPolicy 限制。
 5. cert-manager 控制器离线运行；ACME DNS-01 challenge Pod 调度到联网节点。
 6. 内部证书使用 CA/SelfSigned issuer，公网证书使用 DNS-01。
