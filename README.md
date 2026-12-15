@@ -108,6 +108,8 @@ PostgreSQL 写入和 outbox 写入同事务提交。MySQL、HTTP 或订阅者只
 - TCP/UDP raw tap 由 Axis Ingress 实现。
 - tap 支持 `Ignore`、`Buffer` 和 `Fail` 失败策略。
 
+`Pipeline` 必须声明至少一个 sink。纯 raw tap Pipeline 不是当前支持的目标形态。
+
 解析后的数据转发不是 raw tap，而是普通 sink。
 
 ## 示例
@@ -163,6 +165,8 @@ spec:
 ```
 
 这是目标模型示例；CRD schema 定义在 `internal/apis` 中，manifests 位于 `api/crds`。
+
+HTTP sink 允许 `http://`，以便在受控隔离内网中使用。启用 `secretRef` 时，凭据可能随请求进入明文链路；公网或不信任网络必须改用 `https://` 并另行审计传输安全策略。
 
 ## 隔离环境部署
 

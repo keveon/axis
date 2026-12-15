@@ -116,6 +116,8 @@ MySQL Sink / Subscription → persisted topic
 
 `Store` 已废弃。数据库实例、数据库、schema、账号由 CNPG 管理；字段映射和写入语义属于 Pipeline sink。
 
+Pipeline 必须声明至少一个 sink；纯 raw tap Pipeline 不是当前支持的目标形态。如果后续需要只镜像不落库的场景，必须先显式调整该架构决策。
+
 ### 3.2 Pipeline 示例
 
 ```yaml
