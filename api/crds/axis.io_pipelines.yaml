@@ -20,9 +20,9 @@ spec:
     - jsonPath: .status.conditions[?(@.type=='Ready')].status
       name: Ready
       type: string
-    - jsonPath: .status.sinks
+    - jsonPath: .status.sinks[*].name
       name: Sinks
-      type: integer
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -156,7 +156,9 @@ spec:
               sinks:
                 description: Sinks declare the parsed data destinations.
                 items:
-                  description: SinkSpec is exactly one typed sink target.
+                  description: |-
+                    SinkSpec is exactly one typed sink target. Exactly one target spec must match
+                    Type, and no mismatched target specs may be set.
                   properties:
                     delivery:
                       description: Delivery configures retries, timeout and dead-letter
@@ -440,6 +442,24 @@ spec:
                   - name
                   - type
                   type: object
+                  x-kubernetes-validations:
+                  - message: exactly one sink target spec must be set
+                    rule: '[has(self.postgreSQL),has(self.mysql),has(self.http),has(self.nats)].filter(x,
+                      x == true).size() == 1'
+                  - message: type must match the single configured sink target spec
+                    rule: (self.type == 'PostgreSQL' && has(self.postgreSQL) && !has(self.mysql)
+                      && !has(self.http) && !has(self.nats)) || (self.type == 'MySQL'
+                      && !has(self.postgreSQL) && has(self.mysql) && !has(self.http)
+                      && !has(self.nats)) || (self.type == 'HTTP' && !has(self.postgreSQL)
+                      && !has(self.mysql) && has(self.http) && !has(self.nats)) ||
+                      (self.type == 'NATS' && !has(self.postgreSQL) && !has(self.mysql)
+                      && !has(self.http) && has(self.nats))
+                  - message: postgreSQL.table and postgreSQL.statement are mutually
+                      exclusive
+                    rule: '!has(self.postgreSQL) || !(has(self.postgreSQL.table) &&
+                      has(self.postgreSQL.statement))'
+                  - message: mysql.table and mysql.statement are mutually exclusive
+                    rule: '!has(self.mysql) || !(has(self.mysql.table) && has(self.mysql.statement))'
                 maxItems: 64
                 minItems: 1
                 type: array
