@@ -70,6 +70,18 @@ func CompileProtocolRules(protocol *v1alpha1.Protocol) ([]compiledRule, error) {
 			compiledRule.regex = regex
 			compiledRule.minLen = regexMinLen(expression)
 		}
+		// A requireBinary qualifier is only decidable once its whole compare
+		// window has arrived, so the rule stays pending until the largest
+		// offset+length across qualifiers is buffered.
+		for qualifierIndex := range rule.RequireBinary {
+			_, length, err := decodeQualifier(rule.RequireBinary[qualifierIndex])
+			if err != nil {
+				return nil, fmt.Errorf("protocol %s/%s rule %d: binary qualifier %d: %w", protocol.Namespace, protocol.Name, index, qualifierIndex, err)
+			}
+			if required := int(rule.RequireBinary[qualifierIndex].Offset) + length; required > compiledRule.minLen {
+				compiledRule.minLen = required
+			}
+		}
 		compiled = append(compiled, compiledRule)
 	}
 	return compiled, nil
@@ -238,26 +250,41 @@ func MatchProtocolRule(payload []byte, rule v1alpha1.ProtocolRule) (bool, error)
 	return matchCompiledRule(payload, &compiled[0])
 }
 
-func matchBinaryQualifier(payload []byte, qualifier v1alpha1.BinaryRuleQualifier) (bool, error) {
+// decodeQualifier decodes a binary qualifier and returns the expected bytes
+// plus how many of them the rule compares. Configuration errors surface here
+// so they never reach the data path.
+func decodeQualifier(qualifier v1alpha1.BinaryRuleQualifier) ([]byte, int, error) {
 	decoded, err := base64.StdEncoding.DecodeString(qualifier.Value)
 	if err != nil {
-		return false, fmt.Errorf("decode value: %w", err)
+		return nil, 0, fmt.Errorf("decode value: %w", err)
 	}
 	length := int32(len(decoded))
 	if qualifier.Length != nil {
 		length = *qualifier.Length
 	}
 	if length <= 0 {
-		return false, fmt.Errorf("length must be positive")
+		return nil, 0, fmt.Errorf("length must be positive")
 	}
 	if length > int32(len(decoded)) {
-		return false, fmt.Errorf("length %d exceeds decoded value length %d", length, len(decoded))
+		return nil, 0, fmt.Errorf("length %d exceeds decoded value length %d", length, len(decoded))
+	}
+	return decoded, int(length), nil
+}
+
+// matchBinaryQualifier reports whether the buffered prefix satisfies one
+// requireBinary qualifier. When the compare window has not arrived yet it
+// returns ErrIncompletePayload: the rule stays pending instead of being
+// excluded. Bytes that have arrived and differ still mean no match.
+func matchBinaryQualifier(payload []byte, qualifier v1alpha1.BinaryRuleQualifier) (bool, error) {
+	decoded, length, err := decodeQualifier(qualifier)
+	if err != nil {
+		return false, err
 	}
 	offset := int(qualifier.Offset)
-	if offset > len(payload) {
-		return false, nil
+	if offset+length > len(payload) {
+		return false, ErrIncompletePayload
 	}
-	return len(payload[offset:]) >= int(length) && bytes.Equal(payload[offset:offset+int(length)], decoded[:length]), nil
+	return bytes.Equal(payload[offset:offset+length], decoded[:length]), nil
 }
 
 func decodeRuleValue(rule v1alpha1.ProtocolRule) ([]byte, error) {
