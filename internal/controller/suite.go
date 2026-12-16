@@ -27,14 +27,17 @@ func AddSinkRuntime(
 	manager ctrl.Manager,
 	eventSystem event.System,
 	outbox event.OutboxStore,
-) error {
+) (*event.Metrics, error) {
 	deliveryMetrics := event.NewMetrics(metrics.Registry)
-	return manager.Add(&SinkRuntime{
+	if err := manager.Add(&SinkRuntime{
 		Client:       manager.GetClient(),
 		EventSystem:  eventSystem,
 		Outbox:       outbox,
 		SecretReader: sink.NewClientSecretReader(manager.GetClient()),
 		Recorder:     manager.GetEventRecorderFor("sink-runtime"),
 		Metrics:      deliveryMetrics,
-	})
+	}); err != nil {
+		return nil, err
+	}
+	return deliveryMetrics, nil
 }

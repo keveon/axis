@@ -130,7 +130,7 @@ PostgreSQL 写入和 outbox 写入同事务提交。relay 轮询 `axis_outbox_ev
 
 `--enable-sinks` 时可通过 `--event-system-url` 启用 NATS JetStream；留空使用内存实现。JetStream 默认创建 `AXIS_EVENTS` stream，subject 前缀为 `axis.`，并为每个 Pipeline sink 创建 durable pull consumer。
 
-SinkRuntime 周期同步 `Pipeline`，新增、变更和删除都会更新 PostgreSQL consumer。运行状态通过 `SinksRunning` condition 与 Warning Event 上报，数据面失败使用 `axis_event_handler_failures_total` 和 `axis_event_dead_letters_total` 指标记录。`deploy/nats/jetstream.yaml` 是由 NATS Chart `nats-2.15.3` 生成的 JetStream 清单；镜像已指向内部 Registry 占位符，隔离环境必须在同步时替换为实际内部 Registry。
+SinkRuntime 周期同步 `Pipeline`，新增、变更和删除都会更新 PostgreSQL consumer。运行状态通过 `SinksRunning` condition 与 Warning Event 上报，数据面失败使用 `axis_event_handler_failures_total`、`axis_event_dead_letters_total` 和 `axis_event_relay_failures_total` 指标记录。`deploy/nats/jetstream.yaml` 是由 NATS Chart `nats-2.15.3` 生成的 JetStream 清单；镜像已指向内部 Registry 占位符，隔离环境必须在同步时替换为实际内部 Registry。
 
 ### Outbox 表结构
 
@@ -144,7 +144,7 @@ SinkRuntime 周期同步 `Pipeline`，新增、变更和删除都会更新 Postg
 | `idempotency_key` | 下游消费或写入的幂等键 |
 | `created_at` / `published_at` | 排序和 relay 完成标记 |
 
-Schema 由 manager 启动时的 `EnsureSchema` 幂等创建。`deploy/manager/nats.yaml` 只声明本地 NATS endpoint Secret；隔离环境必须提前同步内部 Registry 镜像与 Chart。
+Schema 由 manager 启动时的 `EnsureSchema` 幂等创建。outbox DSN 通过 `--sink-outbox-dsn-file` 从挂载的 Secret 文件读取，不会出现在容器 args 或进程参数中；清单见 `examples/manager/outbox-credentials.yaml`，真实值由管理员或 ExternalSecret 填入，不要提交到 Git。NATS 地址不是凭据，由 `deploy/manager/nats.yaml` 中的 ConfigMap 提供。
 
 ### 原始转发
 

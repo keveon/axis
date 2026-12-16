@@ -80,18 +80,34 @@ func PostgreSQLConnection(
 	if port == "" {
 		port = "5432"
 	}
+	sslMode := string(secret.Data["sslmode"])
+	if sslMode == "" {
+		sslMode = "prefer"
+	}
+	if err := validateSSLMode(sslMode); err != nil {
+		return nil, fmt.Errorf("credential Secret %s/%s: %w", namespace, name, err)
+	}
 	dsn := url.URL{
 		Scheme: "postgres",
 		User:   url.UserPassword(username, databaseCredential),
 		Host:   fmt.Sprintf("%s:%s", host, port),
 		Path:   "/" + database,
 	}
-	dsn.RawQuery = "sslmode=prefer"
+	dsn.RawQuery = "sslmode=" + url.QueryEscape(sslMode)
 	pool, err := pgxpool.New(ctx, dsn.String())
 	if err != nil {
 		return nil, fmt.Errorf("create PostgreSQL connection pool: %w", err)
 	}
 	return pool, nil
+}
+
+func validateSSLMode(mode string) error {
+	switch mode {
+	case "disable", "allow", "prefer", "require", "verify-ca", "verify-full":
+		return nil
+	default:
+		return fmt.Errorf("unsupported sslmode %q", mode)
+	}
 }
 
 func databaseCredentialFromSecret(secret *corev1.Secret) (string, error) {

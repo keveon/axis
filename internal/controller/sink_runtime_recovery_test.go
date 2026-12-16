@@ -44,7 +44,7 @@ func waitForSinkRuntimeRestart(
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		system.mu.Lock()
-		consumer := system.consumers["sensor-ingest-local-history"]
+		consumer := system.consumers[testSinkConsumerName]
 		system.mu.Unlock()
 		if consumer != nil && consumer != startedConsumer {
 			return

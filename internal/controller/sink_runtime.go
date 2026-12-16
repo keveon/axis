@@ -34,10 +34,9 @@ type runningSink struct {
 }
 
 type pipelineSinks struct {
-	cancel     context.CancelFunc
-	sinks      []runningSink
-	hash       string
-	failedOnce bool
+	cancel context.CancelFunc
+	sinks  []runningSink
+	hash   string
 }
 
 // SinkRuntime maintains PostgreSQL consumers and reports their health in
@@ -150,7 +149,7 @@ func (runtime *SinkRuntime) startPipeline(ctx context.Context, key types.Namespa
 		runtime.stopPipeline(existing)
 	}
 
-	sinks := &pipelineSinks{hash: desiredHash, failedOnce: existing != nil && existing.failedOnce}
+	sinks := &pipelineSinks{hash: desiredHash}
 	startCtx, cancel := context.WithCancel(ctx)
 	sinks.cancel = cancel
 	for index := range pipeline.Spec.Sinks {
@@ -160,7 +159,6 @@ func (runtime *SinkRuntime) startPipeline(ctx context.Context, key types.Namespa
 		}
 		if err := runtime.startSink(startCtx, pipeline, &sinkSpec, sinks); err != nil {
 			runtime.stopPipeline(sinks)
-			sinks.failedOnce = true
 			runtime.setPipelineSinksRunning(ctx, pipeline, false,
 				fmt.Sprintf("sink %s failed to start: %s", sinkSpec.Name, err.Error()))
 			runtime.Recorder.Eventf(pipeline, corev1.EventTypeWarning, PipelineSinkRuntimeFailedReason,
@@ -229,7 +227,7 @@ func (runtime *SinkRuntime) startSink(
 		pool.Close()
 		return err
 	}
-	consumer, err := runtime.EventSystem.ConsumerFor(*sinkSpec.SourceTopic, fmt.Sprintf("%s-%s", pipeline.Name, sinkSpec.Name))
+	consumer, err := runtime.EventSystem.ConsumerFor(*sinkSpec.SourceTopic, consumerName(pipeline, sinkSpec.Name))
 	if err != nil {
 		pool.Close()
 		return err
@@ -267,7 +265,6 @@ func (runtime *SinkRuntime) startSink(
 			pipelineKey := client.ObjectKeyFromObject(pipeline)
 			runtime.mu.Lock()
 			if current := runtime.pipelines[pipelineKey]; current != nil && current == sinks {
-				current.failedOnce = true
 				delete(runtime.pipelines, pipelineKey)
 			}
 			runtime.mu.Unlock()
@@ -355,6 +352,12 @@ func pointerValue[T any](value *T) T {
 		return zero
 	}
 	return *value
+}
+
+// consumerName derives a durable consumer name that is unique across
+// namespaces, because JetStream durable consumers are stream-scoped.
+func consumerName(pipeline *axisv1alpha1.Pipeline, sinkName string) string {
+	return fmt.Sprintf("%s-%s-%s", pipeline.Namespace, pipeline.Name, sinkName)
 }
 
 func retryAttempts(policy *axisv1alpha1.RetryPolicy) int {

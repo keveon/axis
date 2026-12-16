@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // OutboxStore writes events in a business transaction and relays pending
@@ -165,7 +166,10 @@ type Relay struct {
 	Interval  time.Duration
 	BatchSize int
 	Publisher Publisher
+	Metrics   *Metrics
 }
+
+var relayLogger = logf.Log.WithName("outbox-relay")
 
 // Start relays until the context is cancelled. Start blocks, so callers should
 // run it in a manager runtime.
@@ -184,7 +188,7 @@ func (relay *Relay) Start(ctx context.Context) error {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	if err := relay.relayOnce(ctx); err != nil {
-		return err
+		relay.recordFailure(err)
 	}
 	for {
 		select {
@@ -192,9 +196,19 @@ func (relay *Relay) Start(ctx context.Context) error {
 			return nil
 		case <-ticker.C:
 			if err := relay.relayOnce(ctx); err != nil {
-				return err
+				if ctx.Err() != nil {
+					return nil
+				}
+				relay.recordFailure(err)
 			}
 		}
+	}
+}
+
+func (relay *Relay) recordFailure(err error) {
+	relayLogger.Error(err, "outbox relay cycle failed; will retry")
+	if relay.Metrics != nil {
+		relay.Metrics.RelayFailures.Inc()
 	}
 }
 

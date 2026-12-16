@@ -35,6 +35,8 @@ func (staticSecretReader) GetSecret(context.Context, string, string) (*corev1.Se
 
 type outboxStub struct{}
 
+const testSinkConsumerName = "axis-sensor-ingest-local-history"
+
 func (outboxStub) Insert(context.Context, pgx.Tx, []event.Message) error      { return nil }
 func (outboxStub) FetchPending(context.Context, int) ([]event.Message, error) { return nil, nil }
 func (outboxStub) MarkPublished(context.Context, []string) error              { return nil }
@@ -214,7 +216,7 @@ func startRuntimeForTest(t *testing.T, ctx context.Context, runtime *SinkRuntime
 	var consumer *lifecycleConsumer
 	for consumer == nil && time.Now().Before(deadline) {
 		system.mu.Lock()
-		consumer = system.consumers["sensor-ingest-local-history"]
+		consumer = system.consumers[testSinkConsumerName]
 		system.mu.Unlock()
 		select {
 		case <-ctx.Done():
@@ -381,7 +383,7 @@ func TestSinkRuntimeReconcilesPipelineLifecycle(t *testing.T) {
 	var consumer *lifecycleConsumer
 	for consumer == nil && time.Now().Before(deadline) {
 		system.mu.Lock()
-		consumer = system.consumers["sensor-ingest-local-history"]
+		consumer = system.consumers[testSinkConsumerName]
 		system.mu.Unlock()
 		select {
 		case err := <-done:

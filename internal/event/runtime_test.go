@@ -168,6 +168,34 @@ func TestMemoryPublisherRejectsMismatchedTopic(t *testing.T) {
 	}
 }
 
+func TestConsumeOneAtMostOnceDropsWithoutDeadLetterTopic(t *testing.T) {
+	system := event.NewMemorySystem()
+	publisher, err := system.PublisherFor("sensor.events")
+	if err != nil {
+		t.Fatalf("create publisher: %v", err)
+	}
+	consumer, err := system.ConsumerFor("sensor.events", "sink")
+	if err != nil {
+		t.Fatalf("create consumer: %v", err)
+	}
+	message := event.Message{ID: "message-1", Pipeline: "pipeline", Topic: "sensor.events", Payload: []byte(`{}`)}
+	if err := publisher.Publish(context.Background(), message); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	handler := event.HandlerFunc(func(context.Context, event.Message) error {
+		return errors.New("write failed")
+	})
+	options := event.Options{Mode: event.DeliveryModeAtMostOnce}
+	if err := event.ConsumeOne(context.Background(), consumer, handler, options); err != nil {
+		t.Fatalf("consume at most once: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, err := consumer.Next(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("next after drop = %v, want no redelivery", err)
+	}
+}
+
 type relayTestStore struct {
 	mu         sync.Mutex
 	events     []event.Message
@@ -210,6 +238,34 @@ func (publisher relayTestPublisher) Publish(_ context.Context, message event.Mes
 		return errors.New("publish failed")
 	}
 	return nil
+}
+
+type failingRelaySystem struct{}
+
+func (system failingRelaySystem) ConsumerFor(string, string) (event.Consumer, error) {
+	return nil, errors.New("not used")
+}
+
+func (system failingRelaySystem) PublisherFor(string) (event.Publisher, error) {
+	return nil, errors.New("publisher unavailable")
+}
+
+func TestRelayKeepsRunningAfterFailedCycle(t *testing.T) {
+	store := &relayTestStore{events: []event.Message{
+		{ID: "event-1", Pipeline: "pipeline", Topic: "sensor.persisted", Payload: []byte(`{}`)},
+	}}
+	relay := &event.Relay{Store: store, System: failingRelaySystem{}, Interval: time.Millisecond}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := relay.Start(ctx); err != nil {
+		t.Fatalf("relay exited with error: %v", err)
+	}
+	store.mu.Lock()
+	calls := store.fetchCalls
+	store.mu.Unlock()
+	if calls < 2 {
+		t.Fatalf("fetch calls = %d, want repeated retries", calls)
+	}
 }
 
 func TestRelayPublishesPendingEvents(t *testing.T) {

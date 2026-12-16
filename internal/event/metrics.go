@@ -9,6 +9,7 @@ import (
 type Metrics struct {
 	HandlerFailures *prometheus.CounterVec
 	DeadLetters     *prometheus.CounterVec
+	RelayFailures   prometheus.Counter
 }
 
 // NewMetrics registers data-plane delivery metrics.
@@ -23,5 +24,9 @@ func NewMetrics(registerer prometheus.Registerer) *Metrics {
 			Name: "axis_event_dead_letters_total",
 			Help: "Number of event messages moved to dead letter topics.",
 		}, []string{"pipeline", "topic", "dead_letter_topic"}),
+		RelayFailures: factory.NewCounter(prometheus.CounterOpts{
+			Name: "axis_event_relay_failures_total",
+			Help: "Number of failed outbox relay polling cycles.",
+		}),
 	}
 }
