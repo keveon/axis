@@ -247,6 +247,12 @@ type DeliverySpec struct {
 
 // PostgreSQLSinkSpec identifies a CNPG Database resource.
 type PostgreSQLSinkSpec struct {
+	// SecretRef references a Secret containing PostgreSQL credentials for the
+	// target database. When omitted, the CNPG Database owner Secret
+	// must be discoverable by the operator.
+	// +optional
+	SecretRef *ObjectReference `json:"secretRef,omitempty"`
+
 	// Database references a CNPG Database object.
 	Database ObjectReference `json:"database"`
 

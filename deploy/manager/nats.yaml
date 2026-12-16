@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: axis-event-system
+type: Opaque
+stringData:
+  url: nats://nats.axis-system.svc.cluster.local:4222

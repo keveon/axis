@@ -12,8 +12,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	axisv1alpha1 "github.com/keveon/axis/internal/apis/v1alpha1"
 	axiscontroller "github.com/keveon/axis/internal/controller"
+	"github.com/keveon/axis/internal/event"
 )
 
 var version = "dev"
@@ -22,9 +24,15 @@ func main() {
 	var metricsAddress string
 	var probeAddress string
 	var enableLeaderElection bool
+	var enableSinks bool
+	var sinkOutboxDSN string
+	var eventSystemURL string
 	flag.StringVar(&metricsAddress, "metrics-bind-address", ":8080", "address for the metrics server; 0 disables it")
 	flag.StringVar(&probeAddress, "health-probe-bind-address", ":8081", "address for health and readiness probes; 0 disables it")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false, "enable leader election")
+	flag.BoolVar(&enableSinks, "enable-sinks", false, "enable PostgreSQL sink consumers and outbox relay")
+	flag.StringVar(&sinkOutboxDSN, "sink-outbox-dsn", "", "PostgreSQL DSN used to initialize the outbox schema and relay")
+	flag.StringVar(&eventSystemURL, "event-system-url", "", "NATS JetStream server URL; empty uses the in-memory event system")
 	options := zap.Options{}
 	options.BindFlags(flag.CommandLine)
 	flag.Parse()
@@ -58,6 +66,38 @@ func main() {
 		fmt.Fprintf(os.Stderr, "unable to create controllers: %v\n", err)
 		os.Exit(1)
 	}
+	managerCtx := ctrl.SetupSignalHandler()
+	if enableSinks {
+		var eventSystem event.System = event.NewMemorySystem()
+		if eventSystemURL != "" {
+			jetStreamSystem, err := event.NewJetStreamSystem(managerCtx, []string{eventSystemURL}, nil)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "unable to connect event system: %v\n", err)
+				os.Exit(1)
+			}
+			defer jetStreamSystem.Close()
+			eventSystem = jetStreamSystem
+		}
+		outboxPool, err := pgxpool.New(managerCtx, sinkOutboxDSN)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "unable to create outbox pool: %v\n", err)
+			os.Exit(1)
+		}
+		outbox := event.NewPgxOutboxStore(outboxPool)
+		if err := outbox.EnsureSchema(managerCtx); err != nil {
+			fmt.Fprintf(os.Stderr, "unable to initialize outbox schema: %v\n", err)
+			os.Exit(1)
+		}
+		relay := &event.Relay{Store: outbox, System: eventSystem}
+		if err := axiscontroller.AddSinkRuntime(manager, eventSystem, outbox); err != nil {
+			fmt.Fprintf(os.Stderr, "unable to add sink runtime: %v\n", err)
+			os.Exit(1)
+		}
+		if err := manager.Add(relay); err != nil {
+			fmt.Fprintf(os.Stderr, "unable to add outbox relay: %v\n", err)
+			os.Exit(1)
+		}
+	}
 	if err := manager.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		fmt.Fprintf(os.Stderr, "unable to set up health check: %v\n", err)
 		os.Exit(1)
@@ -67,7 +107,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := manager.Start(ctrl.SetupSignalHandler()); err != nil {
+	if err := manager.Start(managerCtx); err != nil {
 		fmt.Fprintf(os.Stderr, "problem running manager: %v\n", err)
 		os.Exit(1)
 	}

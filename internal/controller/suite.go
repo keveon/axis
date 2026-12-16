@@ -1,6 +1,10 @@
 package controller
 
 import (
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
+
+	"github.com/keveon/axis/internal/event"
+	"github.com/keveon/axis/internal/sink"
 	ctrl "sigs.k8s.io/controller-runtime"
 )
 
@@ -16,4 +20,21 @@ func SetupWithManager(manager ctrl.Manager) error {
 		Client: manager.GetClient(),
 		Scheme: manager.GetScheme(),
 	}).SetupWithManager(manager)
+}
+
+// AddSinkRuntime optionally starts PostgreSQL sink consumers and relay.
+func AddSinkRuntime(
+	manager ctrl.Manager,
+	eventSystem event.System,
+	outbox event.OutboxStore,
+) error {
+	deliveryMetrics := event.NewMetrics(metrics.Registry)
+	return manager.Add(&SinkRuntime{
+		Client:       manager.GetClient(),
+		EventSystem:  eventSystem,
+		Outbox:       outbox,
+		SecretReader: sink.NewClientSecretReader(manager.GetClient()),
+		Recorder:     manager.GetEventRecorderFor("sink-runtime"),
+		Metrics:      deliveryMetrics,
+	})
 }

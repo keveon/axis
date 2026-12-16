@@ -60,8 +60,8 @@ type PipelineReconciler struct {
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=tlsroutes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=postgresql.cnpg.io,resources=databases,verbs=get;list;watch
 
-// Reconcile validates declared references and status readiness. It does not
-// connect to databases, NATS or HTTP targets in this alpha skeleton.
+// Reconcile validates declared references and status readiness. Data-plane
+// consumers are owned by SinkRuntime.
 func (reconciler *PipelineReconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx).WithValues("pipeline", request.NamespacedName)
 	var pipeline axisv1alpha1.Pipeline
@@ -161,12 +161,32 @@ func (reconciler *PipelineReconciler) resolveSinks(
 ) bool {
 	for index := range pipeline.Spec.Sinks {
 		sink := pipeline.Spec.Sinks[index]
-		if !reconciler.resolveSink(ctx, pipeline, &sink, builder) {
+		if !validateSinkDelivery(&sink, builder) || !reconciler.resolveSink(ctx, pipeline, &sink, builder) {
 			return false
 		}
 	}
 	builder.set(PipelineSinksResolvedCondition, metav1.ConditionTrue, PipelineSinksResolvedReason,
 		"all sink references resolved")
+	return true
+}
+
+func validateSinkDelivery(sink *axisv1alpha1.SinkSpec, builder *conditionBuilder) bool {
+	if sink.Delivery == nil {
+		return true
+	}
+	if sink.Delivery.Mode == axisv1alpha1.DeliveryModeAtMostOnce &&
+		sink.Delivery.Retry != nil &&
+		sink.Delivery.Retry.MaxAttempts != nil &&
+		*sink.Delivery.Retry.MaxAttempts > 1 {
+		builder.set(PipelineSinksResolvedCondition, metav1.ConditionFalse, PipelineSinkInvalidReason,
+			"sink %s AtMostOnce delivery must not configure retries", sink.Name)
+		return false
+	}
+	if sink.Type == axisv1alpha1.SinkTypePostgreSQL && pointerValue(sink.Delivery.DeadLetterTopic) == "" {
+		builder.set(PipelineSinksResolvedCondition, metav1.ConditionFalse, PipelineSinkInvalidReason,
+			"sink %s PostgreSQL requires deadLetterTopic", sink.Name)
+		return false
+	}
 	return true
 }
 

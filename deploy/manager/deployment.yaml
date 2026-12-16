@@ -24,6 +24,9 @@ spec:
           args:
             - --leader-elect=true
             - --health-probe-bind-address=:8081
+            - --enable-sinks=true
+            - --sink-outbox-dsn=$(AXIS_OUTBOX_DSN)
+            - --event-system-url=$(AXIS_EVENT_SYSTEM_URL)
           ports:
             - name: metrics
               containerPort: 8080
@@ -52,5 +55,16 @@ spec:
             limits:
               cpu: 500m
               memory: 256Mi
+          env:
+            - name: AXIS_OUTBOX_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: axis-outbox-credentials
+                  key: dsn
+            - name: AXIS_EVENT_SYSTEM_URL
+              valueFrom:
+                secretKeyRef:
+                  name: axis-event-system
+                  key: url
       serviceAccountName: controller-manager
       terminationGracePeriodSeconds: 10

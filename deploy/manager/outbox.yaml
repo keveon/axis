@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: axis-outbox-credentials
+type: Opaque
+stringData:
+  dsn: postgres://axis:replace-me@axis-outbox-rw:5432/axis?sslmode=prefer
