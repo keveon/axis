@@ -28,7 +28,7 @@ Axis 通过 Kubernetes Operator 编排 IoT 报文的接入、协议识别、解�
 - **Flux + Kustomize + 内部 Registry** 支持隔离环境部署。
 - Axis 只保留 `Protocol` 和 `Pipeline` 领域 CRD，后续按需增加 `Subscription`。
 
-> Axis Operator 目前提供 alpha 骨架：它校验 `Protocol` 规则与 Parser 引用、校验 `Pipeline` 的 Gateway/Route、Protocol 和 sink 引用，并上报 `observedGeneration` 与 status conditions。数据面 sink、事件链路和 NATS 接入仍在后续阶段落地。
+> Axis Operator 当前提供 alpha 数据面：启用 `--enable-sinks` 后，PostgreSQL Sink 会消费 Pipeline topic、写入目标表/语句，并在同一事务写入 outbox；outbox relay 按顺序发布到 `publishesTopic`。
 
 ## 架构
 
@@ -126,7 +126,25 @@ outbox → persisted topic
 MySQL Sink / Subscription → persisted topic
 ```
 
-PostgreSQL 写入和 outbox 写入同事务提交。MySQL、HTTP 或订阅者只消费 `persisted` topic，并独立重试。三方数据库凭据保存在 Secret 中。
+PostgreSQL 写入和 outbox 写入同事务提交。relay 轮询 `axis_outbox_events` 表，按 `pipeline_name, sink_name, created_at, id` 顺序发布，并在成功后标记 `published_at`；事件 ID 同时作为 JetStream `Nats-Msg-Id` 幂等键。MySQL、HTTP 或订阅者只消费 `persisted` topic，并独立重试。三方数据库凭据保存在 Secret 中。
+
+`--enable-sinks` 时可通过 `--event-system-url` 启用 NATS JetStream；留空使用内存实现。JetStream 默认创建 `AXIS_EVENTS` stream，subject 前缀为 `axis.`，并为每个 Pipeline sink 创建 durable pull consumer。
+
+SinkRuntime 周期同步 `Pipeline`，新增、变更和删除都会更新 PostgreSQL consumer。运行状态通过 `SinksRunning` condition 与 Warning Event 上报，数据面失败使用 `axis_event_handler_failures_total`、`axis_event_dead_letters_total` 和 `axis_event_relay_failures_total` 指标记录。`deploy/nats/jetstream.yaml` 是由 NATS Chart `nats-2.15.3` 生成的 JetStream 清单；镜像已指向内部 Registry 占位符，隔离环境必须在同步时替换为实际内部 Registry。
+
+### Outbox 表结构
+
+`axis_outbox_events` 的核心字段如下：
+
+| 字段 | 用途 |
+|---|---|
+| `id` | 持久化事件 ID，发布时作为 JetStream `Nats-Msg-Id` |
+| `pipeline_name` / `sink_name` | 保证每个 Pipeline sink 的本地发布顺序 |
+| `topic_name` / `payload` | persisted topic 和解析后的结构化记录 |
+| `idempotency_key` | 下游消费或写入的幂等键 |
+| `created_at` / `published_at` | 排序和 relay 完成标记 |
+
+Schema 由 manager 启动时的 `EnsureSchema` 幂等创建。outbox DSN 通过 `--sink-outbox-dsn-file` 从挂载的 Secret 文件读取，不会出现在容器 args 或进程参数中；清单见 `examples/manager/outbox-credentials.yaml`，真实值由管理员或 ExternalSecret 填入，不要提交到 Git。NATS 地址不是凭据，由 `deploy/manager/nats.yaml` 中的 ConfigMap 提供。
 
 ### 原始转发
 

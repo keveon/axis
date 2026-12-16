@@ -1,0 +1,39 @@
+apiVersion: axis.keveon.com/v1alpha1
+kind: Pipeline
+metadata:
+  name: sl651-postgres-outbox
+spec:
+  ingress:
+    gateway:
+      apiGroup: gateway.networking.k8s.io
+      kind: Gateway
+      name: sensor-gateway
+    route:
+      apiGroup: gateway.networking.k8s.io
+      kind: TCPRoute
+      name: sensor-tcp
+  parse:
+    protocolRef: sl651-2014
+  sourceTopic: sl651.events
+  sinks:
+    - name: local-history
+      type: PostgreSQL
+      postgreSQL:
+        secretRef:
+          apiGroup: core
+          kind: Secret
+          name: sl651-history-credentials
+        database:
+          apiGroup: postgresql.cnpg.io
+          kind: Database
+          name: axis-history
+        table: measurements
+      publishesTopic: sl651.persisted
+      delivery:
+        mode: AtLeastOnce
+        retry:
+          maxAttempts: 5
+          initialBackoff: 100ms
+          maxBackoff: 10s
+        timeout: 5s
+        deadLetterTopic: sl651.postgres.dlq

@@ -111,6 +111,7 @@ MySQL Sink / Subscription → persisted topic
 | Parser / Collector 组件 | Deployment、StatefulSet、Service |
 | PostgreSQL 集群和业务数据库 | CNPG `Cluster`、`Database`、相关 Secret |
 | MySQL 等三方凭据 | Secret 或 ExternalSecret |
+| 持久化事件队列 | NATS JetStream；`deploy/nats/jetstream.yaml` 是从上游 Chart 生成的清单 |
 | 部署与镜像分发 | Flux、Kustomize、Helm、OCI Registry |
 | 证书 | cert-manager |
 
@@ -246,6 +247,7 @@ docs(README): update K3s-native architecture
 - ProtocolLookup 的缓冲、超时、失败策略和背压是否明确。
 - sink 的重试、幂等、死信和 outbox 语义是否正确。
 - CRD 状态是否能反映实际健康和数据流状态。
+- 数据面失败路径是否同时具备指标、日志或事件。
 - 隔离环境是否只依赖内部 Registry。
 
 ---

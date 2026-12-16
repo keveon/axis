@@ -24,6 +24,9 @@ spec:
           args:
             - --leader-elect=true
             - --health-probe-bind-address=:8081
+            - --enable-sinks=true
+            - --sink-outbox-dsn-file=/etc/axis/outbox/dsn
+            - --event-system-url=$(AXIS_EVENT_SYSTEM_URL)
           ports:
             - name: metrics
               containerPort: 8080
@@ -52,5 +55,19 @@ spec:
             limits:
               cpu: 500m
               memory: 256Mi
+          env:
+            - name: AXIS_EVENT_SYSTEM_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: event-system
+                  key: url
+          volumeMounts:
+            - name: outbox-credentials
+              mountPath: /etc/axis/outbox
+              readOnly: true
+      volumes:
+        - name: outbox-credentials
+          secret:
+            secretName: outbox-credentials
       serviceAccountName: controller-manager
       terminationGracePeriodSeconds: 10
