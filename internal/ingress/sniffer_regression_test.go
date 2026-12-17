@@ -1,7 +1,9 @@
 package ingress_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
 	"io"
 	"strings"
 	"testing"
@@ -103,6 +105,82 @@ func TestSniffProtocolByteByByteSharedHeaderVariants(t *testing.T) {
 			}
 			// A rule that becomes decidable on the third byte must not hold
 			// the connection for bytes it does not need.
+			if len(result.Buffer) != 3 {
+				t.Fatalf("sniffed %d bytes, want 3", len(result.Buffer))
+			}
+		})
+	}
+}
+
+// realisticSl651FrameHex is a real 80-byte SL651-2014 hydrology frame with
+// the telemetry station code masked. The 5-byte station address (BCD) appears
+// twice — at offset 3 in the frame header and inside the body after the F1F1
+// station-number element — and both occurrences are replaced with the
+// placeholder 00 12 34 56 78 ("0012345678"). The trailing two bytes are the
+// check code of the original frame; identification does not verify it.
+const realisticSl651FrameHex = "7E7E010012345678000032003F02001A260617160055F1F1001234567848F0F02606171600392300042271361B000108371B000128272B00000028933B23000036583028000005764538121390031C28"
+
+func TestSniffProtocolByteByByteRealisticSl651Frame(t *testing.T) {
+	frame, err := hex.DecodeString(realisticSl651FrameHex)
+	if err != nil {
+		t.Fatalf("decode realistic frame hex: %v", err)
+	}
+	if len(frame) != 80 {
+		t.Fatalf("decoded %d bytes, want 80", len(frame))
+	}
+	if frame[0] != 0x7e || frame[1] != 0x7e {
+		t.Fatalf("frame must start with the shared 7E 7E header")
+	}
+	// This device reports center-station address 01 at offset 2.
+	if frame[2] != 0x01 {
+		t.Fatalf("frame offset 2 = %#02x, want the center address 0x01", frame[2])
+	}
+
+	// The deployed sl651 rule qualifies on the center address this device
+	// actually reports (01), not on the 00 used in the examples.
+	sl651 := magicFrameProtocol("default", "sl651", "AQ==", 110)
+	exampleNwjc := magicFrameProtocol("default", "nwjc", "3Q==", 100)
+	exampleSl651 := magicFrameProtocol("default", "sl651", "AAA=", 110)
+
+	tests := []struct {
+		name       string
+		repository ingress.ProtocolRepository
+		wantState  ingress.SniffState
+		wantProto  string
+	}{
+		{
+			name:       "deployed qualifier matches the real center address",
+			repository: ingress.NewStaticProtocolRepository(sl651),
+			wantState:  ingress.SniffMatched,
+			wantProto:  "sl651",
+		},
+		{
+			name:       "example qualifiers exclude a center address they do not list",
+			repository: ingress.NewStaticProtocolRepository(exampleNwjc, exampleSl651),
+			wantState:  ingress.SniffRejected,
+			wantProto:  "",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			result, err := ingress.SniffProtocol(
+				context.Background(),
+				singleByteReader{source: bytes.NewReader(frame)},
+				test.repository,
+				"default",
+			)
+			if err != nil {
+				t.Fatalf("SniffProtocol() = %v", err)
+			}
+			if result.State != test.wantState {
+				t.Fatalf("SniffProtocol() state = %s, want %s", result.State, test.wantState)
+			}
+			if test.wantState != ingress.SniffMatched {
+				return
+			}
+			if result.Protocol == nil || result.Protocol.Name != test.wantProto {
+				t.Fatalf("selected %#v, want protocol %s", result.Protocol, test.wantProto)
+			}
 			if len(result.Buffer) != 3 {
 				t.Fatalf("sniffed %d bytes, want 3", len(result.Buffer))
 			}
