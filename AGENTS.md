@@ -422,7 +422,7 @@ axis/
 ├── internal/
 │   ├── apis/               # [已有，待改] 当前是 Protocol / Pipeline 类型，目标为 Receiver / Protocol / Sink
 │   ├── controller/         # [已有，待改] 当前只校验引用，目标为生成并管理 Deployment 和 Service
-│   ├── identify/           # [规划] 共享识别库，Operator 校验和 Dispatcher 匹配共用；当前代码在 internal/ingress
+│   ├── identify/           # [已有] 共享识别库，Operator 校验和 Dispatcher 匹配共用
 │   ├── receiver/           # [规划] Receiver 转发逻辑
 │   ├── dispatcher/         # [规划] 路由表、热加载、连接移交和死信写入
 │   ├── deadletter/         # [规划] 死信记录和写入
@@ -437,7 +437,7 @@ axis/
 └── README.md
 ```
 
-`internal/ingress` 是当前的识别库所在位置。修复识别缺陷后，它会被抽取到 `internal/identify`。
+识别代码在共享库 `internal/identify` 中。`internal/ingress` 只剩 TCP 转发代码（`tcp.go`），会在实施顺序第 6 步改造为 Dispatcher 中继的一部分。
 
 ---
 

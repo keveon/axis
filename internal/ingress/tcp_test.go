@@ -11,9 +11,44 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/keveon/axis/internal/apis/v1alpha1"
+	"github.com/keveon/axis/internal/identify"
 	"github.com/keveon/axis/internal/ingress"
 )
+
+// protocol builds a Protocol with one Prefix rule for handler tests. The
+// identification rules themselves live in internal/identify.
+func protocol(namespace string, name string, value string, priority int32, bufferSize int32) v1alpha1.Protocol {
+	timeout := &metav1.Duration{Duration: 150 * time.Millisecond}
+	return v1alpha1.Protocol{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+		Spec: v1alpha1.ProtocolSpec{
+			Rules: []v1alpha1.ProtocolRule{
+				{Kind: v1alpha1.ProtocolMatchPrefix, Value: value, Priority: &priority},
+			},
+			BufferSize:   &bufferSize,
+			MatchTimeout: timeout,
+			Parser: v1alpha1.ParserReference{
+				Name: name + "-parser",
+				Port: 9000,
+			},
+		},
+	}
+}
+
+func assertError(message string) error {
+	return assertErrorType{message: message}
+}
+
+type assertErrorType struct {
+	message string
+}
+
+func (err assertErrorType) Error() string {
+	return err.message
+}
 
 type recordingDialer struct {
 	connection net.Conn
@@ -40,7 +75,7 @@ func TestTCPHandlerPreservesSniffedBytesAndOrder(t *testing.T) {
 	ingressConnection := readWriteNopCloser{Reader: request, Writer: io.Discard}
 
 	handler := &ingress.TCPHandler{
-		Repository: ingress.NewStaticProtocolRepository(protocol("default", "sensor", "SENSOR", 1, 4096)),
+		Repository: identify.NewStaticProtocolRepository(protocol("default", "sensor", "SENSOR", 1, 4096)),
 		Namespace:  "default",
 		Dialer:     &recordingDialer{connection: testNetConn{Writer: &parserSink}},
 		Tap:        &pipeTap{connection: testNetConn{Writer: &tapSink}},
@@ -82,7 +117,7 @@ func TestTCPHandlerRejectsSniffTimeout(t *testing.T) {
 	defer ingressConnection.Close()
 
 	handler := &ingress.TCPHandler{
-		Repository: ingress.NewStaticProtocolRepository(protocol("default", "sensor", "SENSOR", 1, 4096)),
+		Repository: identify.NewStaticProtocolRepository(protocol("default", "sensor", "SENSOR", 1, 4096)),
 		Namespace:  "default",
 		Dialer:     &recordingDialer{},
 	}
@@ -125,7 +160,7 @@ func TestTCPHandlerIgnoresTapFailure(t *testing.T) {
 	var parserSink concurrentBuffer
 
 	handler := &ingress.TCPHandler{
-		Repository: ingress.NewStaticProtocolRepository(protocol("default", "sensor", "SENSOR", 1, 4096)),
+		Repository: identify.NewStaticProtocolRepository(protocol("default", "sensor", "SENSOR", 1, 4096)),
 		Namespace:  "default",
 		Dialer:     &recordingDialer{connection: testNetConn{Writer: &parserSink}},
 		Tap:        &pipeTap{err: assertError("tap connect failed")},
@@ -235,7 +270,7 @@ func TestTCPHandlerClosesTapOnDialFailure(t *testing.T) {
 	closed := &atomic.Bool{}
 	tap := &singleTap{stream: &closableTapStream{Writer: io.Discard, closed: closed}}
 	handler := &ingress.TCPHandler{
-		Repository: ingress.NewStaticProtocolRepository(protocol("default", "sensor", "SENSOR", 1, 4096)),
+		Repository: identify.NewStaticProtocolRepository(protocol("default", "sensor", "SENSOR", 1, 4096)),
 		Namespace:  "default",
 		Dialer:     &recordingDialer{err: assertError("dial failed")},
 		Tap:        tap,
@@ -252,7 +287,7 @@ func TestTCPHandlerClosesTapOnDialFailure(t *testing.T) {
 func TestTCPHandlerIgnorePolicyKeepsRelayWhenTapWriteFails(t *testing.T) {
 	var parserSink concurrentBuffer
 	handler := &ingress.TCPHandler{
-		Repository: ingress.NewStaticProtocolRepository(protocol("default", "sensor", "SENSOR", 1, 4096)),
+		Repository: identify.NewStaticProtocolRepository(protocol("default", "sensor", "SENSOR", 1, 4096)),
 		Namespace:  "default",
 		Dialer:     &recordingDialer{connection: testNetConn{Writer: &parserSink}},
 		Tap:        &singleTap{stream: &closableTapStream{Writer: failingWriter{}, closed: &atomic.Bool{}}},
@@ -275,7 +310,7 @@ func (failingWriter) Write([]byte) (int, error) {
 func TestTCPHandlerFailPolicyAbortsWhenTapWriteFails(t *testing.T) {
 	var parserSink concurrentBuffer
 	handler := &ingress.TCPHandler{
-		Repository: ingress.NewStaticProtocolRepository(protocol("default", "sensor", "SENSOR", 1, 4096)),
+		Repository: identify.NewStaticProtocolRepository(protocol("default", "sensor", "SENSOR", 1, 4096)),
 		Namespace:  "default",
 		Dialer:     &recordingDialer{connection: testNetConn{Writer: &parserSink}},
 		Tap:        &singleTap{stream: &closableTapStream{Writer: failingWriter{}, closed: &atomic.Bool{}}},

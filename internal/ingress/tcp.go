@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/keveon/axis/internal/apis/v1alpha1"
+	"github.com/keveon/axis/internal/identify"
 )
 
 // ErrProtocolRejected is returned when sniffed traffic has no Protocol match.
@@ -35,7 +36,7 @@ type RawTapBackend interface {
 // TCPHandler sniffs one accepted TCP session, optionally mirrors the raw
 // stream, then forwards buffered bytes and the remaining stream unchanged.
 type TCPHandler struct {
-	Repository ProtocolRepository
+	Repository identify.ProtocolRepository
 	Namespace  string
 	Dialer     ParserDialer
 	Tap        RawTapBackend
@@ -165,11 +166,11 @@ func (handler *TCPHandler) handle(ctx context.Context, connection io.ReadCloser)
 	if namespace == "" {
 		namespace = "default"
 	}
-	result, err := SniffProtocol(ctx, connection, handler.Repository, namespace)
+	result, err := identify.SniffProtocol(ctx, connection, handler.Repository, namespace)
 	if err != nil {
 		return err
 	}
-	if result.State != SniffMatched || result.Protocol == nil {
+	if result.State != identify.SniffMatched || result.Protocol == nil {
 		return ErrProtocolRejected
 	}
 	if err := tapReader.setPrefix(result.Buffer); err != nil {

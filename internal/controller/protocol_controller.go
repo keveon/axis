@@ -20,7 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	axisv1alpha1 "github.com/keveon/axis/internal/apis/v1alpha1"
-	"github.com/keveon/axis/internal/ingress"
+	"github.com/keveon/axis/internal/identify"
 )
 
 // referenceCheckInterval bounds how long a reference may stay stale between
@@ -66,7 +66,7 @@ func (reconciler *ProtocolReconciler) Reconcile(ctx context.Context, request ctr
 	status.ObservedGeneration = protocol.Generation
 	builder := newConditionBuilder(protocol.Generation, status.Conditions)
 
-	if _, err := ingress.CompileProtocolRules(&protocol); err != nil {
+	if _, err := identify.CompileProtocolRules(&protocol); err != nil {
 		builder.set(ProtocolRulesValidCondition, metav1.ConditionFalse, ProtocolRulesInvalidReason, "%s", err.Error())
 		builder.setCondition(readyCondition(builder.conditions, protocol.Generation, "protocol rules are invalid"))
 		status.Conditions = builder.conditions

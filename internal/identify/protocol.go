@@ -1,4 +1,8 @@
-package ingress
+// Package identify holds the shared protocol identification library. The
+// Operator compiles Protocol rules with it to validate configuration, and the
+// data path matches buffered bytes with it, so both agree on what a valid
+// rule is and how it matches.
+package identify
 
 import (
 	"bytes"
@@ -8,7 +12,6 @@ import (
 	"fmt"
 	"regexp"
 	"regexp/syntax"
-	"sort"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -89,7 +92,8 @@ func CompileProtocolRules(protocol *v1alpha1.Protocol) ([]compiledRule, error) {
 
 // canStillMatch reports whether the buffered prefix is still consistent with
 // the rule. It lets the sniffer reject early when a partial payload already
-// contradicts the rule instead of waiting for more bytes.
+// contradicts the rule instead of waiting for more bytes. Regex rules cannot
+// be judged on partial input and therefore never exclude early.
 func (compiled *compiledRule) canStillMatch(payload []byte) bool {
 	rule := &compiled.rule
 	switch rule.Kind {
@@ -178,7 +182,10 @@ func NewStaticProtocolRepository(protocols ...v1alpha1.Protocol) ProtocolReposit
 	return &staticProtocolRepository{protocols: protocols}
 }
 
-// LookupProtocol decodes and evaluates Protocol rules in priority order.
+// LookupProtocol compiles every Protocol scoped to the namespace and matches
+// the buffered payload against all rules. Rules whose minimum byte count has
+// not arrived stay pending, and a pending rule defers the decision, so a
+// nil result means "not decidable yet" as well as "no match".
 func LookupProtocol(
 	ctx context.Context,
 	repository ProtocolRepository,
@@ -194,48 +201,19 @@ func LookupProtocol(
 		return nil, fmt.Errorf("list protocols for lookup: %w", err)
 	}
 
-	type candidate struct {
-		result        ProtocolResult
-		priority      int32
-		protocolIndex int
-	}
-	matches := make([]candidate, 0)
-	for protocolIndex := range protocols {
-		protocol := &protocols[protocolIndex]
-		if protocol.Namespace != namespace {
+	scoped := make([]compiledProtocol, 0, len(protocols))
+	for index := range protocols {
+		if protocols[index].Namespace != namespace {
 			continue
 		}
-		for _, rule := range protocol.Spec.Rules {
-			matched, matchErr := MatchProtocolRule(payload, rule)
-			if errors.Is(matchErr, ErrIncompletePayload) {
-				continue
-			}
-			if matchErr != nil {
-				return nil, fmt.Errorf("match protocol %s/%s: %w", protocol.Namespace, protocol.Name, matchErr)
-			}
-			if !matched {
-				continue
-			}
-			matches = append(matches, candidate{
-				result:        ProtocolResult{Protocol: protocol, Rule: &rule},
-				priority:      rulePriority(rule),
-				protocolIndex: protocolIndex,
-			})
-			break
+		compiledRules, err := CompileProtocolRules(&protocols[index])
+		if err != nil {
+			return nil, err
 		}
+		scoped = append(scoped, compiledProtocol{protocol: &protocols[index], rules: compiledRules})
 	}
-	if len(matches) == 0 {
-		return nil, nil
-	}
-
-	sort.SliceStable(matches, func(left, right int) bool {
-		if matches[left].priority != matches[right].priority {
-			return matches[left].priority < matches[right].priority
-		}
-		return matches[left].protocolIndex < matches[right].protocolIndex
-	})
-	result := matches[0].result
-	return &result, nil
+	result, _, err := matchCompiledProtocols(scoped, payload)
+	return result, err
 }
 
 // MatchProtocolRule reports whether a sniffed payload satisfies one rule.

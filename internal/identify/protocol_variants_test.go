@@ -1,4 +1,4 @@
-package ingress_test
+package identify_test
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/keveon/axis/internal/apis/v1alpha1"
-	"github.com/keveon/axis/internal/ingress"
+	"github.com/keveon/axis/internal/identify"
 )
 
 func TestSharedHeaderVariantRequiresFrameQualifier(t *testing.T) {
@@ -22,7 +22,7 @@ func TestSharedHeaderVariantRequiresFrameQualifier(t *testing.T) {
 	variant.Spec.Rules[0].RequireBinary = []v1alpha1.BinaryRuleQualifier{
 		{Offset: 2, Value: "3Q==", Length: ptrInt32(1)},
 	}
-	repository := ingress.NewStaticProtocolRepository(variant, base)
+	repository := identify.NewStaticProtocolRepository(variant, base)
 
 	tests := []struct {
 		name    string
@@ -34,7 +34,7 @@ func TestSharedHeaderVariantRequiresFrameQualifier(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			result, err := ingress.LookupProtocol(nil, repository, "default", []byte(test.payload))
+			result, err := identify.LookupProtocol(nil, repository, "default", []byte(test.payload))
 			if err != nil {
 				t.Fatalf("LookupProtocol() = %v", err)
 			}
@@ -53,13 +53,13 @@ func TestSniffProtocolWaitsForIncompleteHigherPriorityRule(t *testing.T) {
 	regexProtocol := protocol("default", "regex", "^S", 5, 4096)
 	regexProtocol.Spec.Rules[0] = v1alpha1.ProtocolRule{Kind: v1alpha1.ProtocolMatchRegex, Value: "^S", Priority: ptrInt32(5)}
 	prefixProtocol := protocol("default", "prefix", "SENSOR", 10, 4096)
-	repository := ingress.NewStaticProtocolRepository(regexProtocol, prefixProtocol)
+	repository := identify.NewStaticProtocolRepository(regexProtocol, prefixProtocol)
 
-	result, err := ingress.SniffProtocol(context.Background(), io.NopCloser(strings.NewReader("SENSORBODY")), repository, "default")
+	result, err := identify.SniffProtocol(context.Background(), io.NopCloser(strings.NewReader("SENSORBODY")), repository, "default")
 	if err != nil {
 		t.Fatalf("SniffProtocol() = %v", err)
 	}
-	if result.State != ingress.SniffMatched || result.Protocol == nil {
+	if result.State != identify.SniffMatched || result.Protocol == nil {
 		t.Fatalf("SniffProtocol() state = %s, want matched", result.State)
 	}
 	if len(result.Buffer) != len("SENSOR") {
@@ -73,14 +73,14 @@ func TestSniffProtocolWaitsForIncompleteHigherPriorityRule(t *testing.T) {
 func TestSniffProtocolRejectsWhenAllRulesAreExcluded(t *testing.T) {
 	slow := protocol("default", "slow", "SENSOR", 1, 4096)
 	slow.Spec.MatchTimeout = metav1Duration(3 * time.Second)
-	repository := ingress.NewStaticProtocolRepository(slow)
+	repository := identify.NewStaticProtocolRepository(slow)
 
 	start := time.Now()
-	result, err := ingress.SniffProtocol(context.Background(), io.NopCloser(strings.NewReader("XYZ")), repository, "default")
+	result, err := identify.SniffProtocol(context.Background(), io.NopCloser(strings.NewReader("XYZ")), repository, "default")
 	if err != nil {
 		t.Fatalf("SniffProtocol() = %v", err)
 	}
-	if result.State != ingress.SniffRejected {
+	if result.State != identify.SniffRejected {
 		t.Fatalf("SniffProtocol() state = %s, want rejected", result.State)
 	}
 	if elapsed := time.Since(start); elapsed > time.Second {
