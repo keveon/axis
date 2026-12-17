@@ -117,8 +117,11 @@ func TestSniffProtocolByteByByteSharedHeaderVariants(t *testing.T) {
 // twice — at offset 3 in the frame header and inside the body after the F1F1
 // station-number element — and both occurrences are replaced with the
 // placeholder 00 12 34 56 78 ("0012345678"). The trailing two bytes are the
-// check code of the original frame; identification does not verify it.
-const realisticSl651FrameHex = "7E7E010012345678000032003F02001A260617160055F1F1001234567848F0F02606171600392300042271361B000108371B000128272B00000028933B23000036583028000005764538121390031C28"
+// SL651 check code (CRC-16/MODBUS: poly 0x8005 reflected, init 0xFFFF, over
+// the frame from 7E 7E through the ETX byte, high byte first); it was
+// recomputed for the masked content so the frame stays self-consistent.
+// Identification itself does not verify the check code.
+const realisticSl651FrameHex = "7E7E010012345678000032003F02001A260617160055F1F1001234567848F0F02606171600392300042271361B000108371B000128272B00000028933B23000036583028000005764538121390039EA5"
 
 func TestSniffProtocolByteByByteRealisticSl651Frame(t *testing.T) {
 	frame, err := hex.DecodeString(realisticSl651FrameHex)
