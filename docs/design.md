@@ -217,7 +217,7 @@ Sink 的 `ServiceAccount` 可以更新自己这个 `Sink` 的 status,这样 Sink
 | 组件 | 当前代码 |
 |---|---|
 | Receiver | 有 CRD。Operator 生成 Deployment 和 Service,注入第 2.1 节的环境变量。Receiver 镜像尚未实现 |
-| Dispatcher | 不存在。`internal/identify` 有匹配代码,`internal/ingress` 有 TCP 转发代码,都没有可运行的入口 |
+| Dispatcher | `internal/dispatcher` 有路由表:用 informer 订阅 `Protocol`,按命名空间维护已编译的规则,热加载,并在 `Protocol` 变化时发布新的不可变快照。`internal/identify` 有匹配代码。还没有可运行的入口、连接中继和死信写入(第 6、7 步) |
 | Protocol 核心进程 | 有 CRD(含帧头声明)和生成的 Deployment、Service,`internal/identify` 有帧头预解析。核心进程镜像尚未实现 |
 | Parser | 有 CRD。Operator 生成 Deployment 和 Service,注入第 7.3 节的环境变量。Parser 由协议开发者提供 |
 | Operator | `ProtocolReconciler`、`ParserReconciler`、`ReceiverReconciler`、`SinkReconciler` 校验配置并生成工作负载,写 status conditions。不再运行任何 Sink,也不连接 NATS 或数据库 |
@@ -603,6 +603,11 @@ Protocol 之间的识别只读取连接开头的一小段字节。有两种情�
 「待定」。嗅探器每次只读一个字节,所以带限定的规则在读到足够字节之前就被排除。这个缺陷已由 PR #14
 修复:编译规则时把 `requireBinary` 各项的 `offset + length` 的最大值计入规则的最小长度,所需字节未到达时
 返回 `ErrIncompletePayload`。逐字节读取的回归测试在 `internal/identify/sniffer_regression_test.go` 中。
+
+第 4 步修复了第二个缺陷:`regexMinLen` 把 `.`、`\d` 和字符类这类「匹配一个字符」的原子算成 0 字节,所以
+`^S.{20}` 这样的表达式报告的最少长度是 1 而不是 21。后果是带这类原子的 `Regex` 规则在字节不够时就被判定为
+「不匹配」并排除,违反了 4.2 第 2 点「`Regex` 不能提前排除」。现在每个这样的原子按 1 字节计(多字节字符只会让真实
+的最小值更大,取 1 是安全的下界)。回归测试在 `internal/identify/routingtable_test.go` 中。
 
 第 3 步已经处理了 `internal/identify/sniffer_regression_test.go` 里把 nwjc 和 sl651-2014 当成两个 Protocol、用偏移量 2
 的字节区分它们的用例:它们原本断言的是 4.3 已判定为错误的规则。现在这些用例用的是中性的合成数据(`high`/`low`),
@@ -1373,14 +1378,14 @@ Dispatcher 的就绪不要求 NATS 中的死信 stream 存在。NATS 不可用�
 
 ## 11. 实施顺序与迁移
 
-迁移按下面的顺序进行,每一步都应当可以独立合并。第 1、2 步已经合并(PR #14、PR #15),第 3 步已完成。
+迁移按下面的顺序进行,每一步都应当可以独立合并。第 1～4 步已完成(PR #14、PR #15,以及第 3、4 步的 PR)。
 
 | 步骤 | 内容 | 现有代码的去向 |
 |---|---|---|
 | 1 | **已完成。** 修复识别缺陷,并添加回归测试 | `requireBinary` 所需字节未到达时返回 `ErrIncompletePayload`,见 4.5 |
 | 2 | **已完成。** 把识别代码提取成共享库 | 匹配代码在 `internal/identify`。Operator 用它校验规则,Dispatcher 用它做匹配 |
 | 3 | **已完成。** 把 CRD 改为 `Receiver`、`Protocol`、`Parser`、`Sink`,删除 `Pipeline`;Operator 为 Protocol 生成核心进程的 Deployment 和 Service,为 Parser、Receiver 生成 Deployment 和 Service,为 Sink 生成 Deployment、ServiceAccount 和 Role;共享识别库加上帧头声明的编译和预解析 | `internal/apis/v1alpha1/pipeline_types.go`、`internal/controller/pipeline_controller.go` 和 `internal/controller/sink_runtime.go` 已删除。`internal/controller` 保留 status 辅助函数和规则校验,新增四个 reconciler。`internal/identify` 里把 nwjc 和 sl651-2014 当成两个 Protocol 的用例已改写,见 4.5。Operator 的 `--enable-sinks`、outbox DSN 和 event-system 参数已删除 |
-| 4 | Dispatcher 的路由表和热加载 | 共享的识别库加上 informer,构成 Dispatcher 的路由表 |
+| 4 | **已完成。** Dispatcher 的路由表和热加载 | `internal/identify` 增加预编译的 `CompiledRoutingTable` 和拒绝原因 `NoMatch`/`MatchTimeout`;`internal/dispatcher.RoutingTable` 用 informer 按命名空间维护它。顺手修复了 `regexMinLen` 低估 Regex 最少长度的问题,见 4.5 |
 | 5 | Protocol 核心进程:Parser 注册、Detector 询问、按 priority 选择、连接移交 | 新增 `cmd/protocol-core` 和 `internal/protocolcore`。预解析复用 `internal/identify` |
 | 6 | 死信写入 | 新增代码。`internal/event` 的 JetStream 连接代码可以复用,新增 `AXIS_DEADLETTER` stream。Dispatcher 和核心进程各自接入 |
 | 7 | Receiver 和 Dispatcher 的入口程序 | `internal/ingress/tcp.go` 的转发代码改造为 Dispatcher 中继的一部分,去掉 tap 相关代码 |
@@ -1391,7 +1396,7 @@ Dispatcher 的就绪不要求 NATS 中的死信 stream 存在。NATS 不可用�
 
 | 现有位置 | 去向 |
 |---|---|
-| `internal/identify` 的匹配代码 | 共享的识别库,供 Operator 校验、Dispatcher 匹配和核心进程预解析使用 |
+| `internal/identify` 的匹配代码 | 共享的识别库,供 Operator 校验、Dispatcher 匹配和核心进程预解析使用。第 4 步起匹配走预编译的 `CompiledRoutingTable` |
 | `internal/ingress/tcp.go` 的转发代码 | Dispatcher 的中继部分。tap 相关代码删除 |
 | `internal/event` | 保留,随 Sink 使用 |
 | `internal/sink` | 保留,随 Sink 使用 |

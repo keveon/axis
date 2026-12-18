@@ -2,7 +2,7 @@
 
 Axis 是部署在 K3s 上的声明式 IoT 数据平台，以 Kubernetes Operator 的形式运行。设备通过 TCP 或 UDP 发送报文。Axis 接受连接，判断每个连接使用哪种协议，交给对应的解析器，再把解析结果写入数据库或转发到其他目标。
 
-**本文档描述的是目标设计，代码正在按第 9 节的顺序迁移，第 1～3 步已完成。** 当前代码的状态：`internal/apis/v1alpha1` 已经是 `Receiver`、`Protocol`、`Parser`、`Sink` 四个类型，`Pipeline` 已删除；`internal/identify` 是共享识别库，含帧头声明的编译和预解析；Operator 为 Protocol 生成核心进程的 Deployment 和 Service，为 Parser、Receiver 生成 Deployment 和 Service，为 Sink 生成 Deployment、ServiceAccount 和 Role。**还没有任何链路能端到端运行**：Receiver、Dispatcher 和核心进程的镜像尚未实现（第 4～8 步），Operator 生成的 Deployment 引用这些镜像时会停在 `ImagePullBackOff`。本文中凡涉及数据面行为的描述，都是迁移完成后要达到的状态，不是现状。
+**本文档描述的是目标设计，代码正在按第 9 节的顺序迁移，第 1～4 步已完成。** 当前代码的状态：`internal/apis/v1alpha1` 是 `Receiver`、`Protocol`、`Parser`、`Sink` 四个类型，`Pipeline` 已删除；`internal/identify` 是共享识别库，含帧头声明的编译、预编译的 `CompiledRoutingTable` 和拒绝原因 `NoMatch`/`MatchTimeout`；`internal/dispatcher.RoutingTable` 用 informer 按命名空间维护路由表并热加载；Operator 为 Protocol 生成核心进程的 Deployment 和 Service，为 Parser、Receiver 生成 Deployment 和 Service，为 Sink 生成 Deployment、ServiceAccount 和 Role。**还没有任何链路能端到端运行**：Receiver、Dispatcher 和核心进程的镜像尚未实现（第 5～8 步），Operator 生成的 Deployment 引用这些镜像时会停在 `ImagePullBackOff`。本文中凡涉及数据面行为的描述，都是迁移完成后要达到的状态，不是现状。
 
 ---
 
@@ -144,9 +144,11 @@ Dispatcher 维护一张路由表，其中是 Receiver 所在命名空间内所�
 
 下述算法已由 `internal/identify` 实现，Operator 校验和 Dispatcher 匹配共用这一个库。它描述的是 Dispatcher 在 **Protocol 之间**的选择；Protocol 内部的选择见第 2.1 节「Protocol 核心进程」。
 
+Dispatcher 不逐条连接编译规则。`internal/dispatcher.RoutingTable` 用 informer 订阅 `Protocol`，按命名空间预编译成 `identify.CompiledRoutingTable`，`Protocol` 变化时在 50ms 内发布新的不可变快照；一条连接拿到的快照在整个嗅探期间不变。嗅探被拒绝时结果带有原因：所有规则都被排除、缓冲区写满且没有规则待定、或命名空间没有可用规则，是 `NoMatch`；超时或流结束时仍有规则待定，是 `MatchTimeout`。这个原因直接成为死信的 `reason`。
+
 1. **待定。** 一条规则在它所需的最少字节数到达之前处于「待定」状态。`Prefix` 和 `Magic` 的最少字节数是偏移量加上值的长度；带 `requireBinary` 的规则，最少字节数还要把各个限定条件的 `offset + length` 计算在内，取其中最大者；`Regex` 的最少字节数是表达式可能匹配的最少字节数。
 2. **提前排除。** `Prefix` 和 `Magic` 规则把缓冲区与期望值逐字节比较，一旦出现不同的字节就排除，不再等待更多数据。
-3. **`Regex` 不能提前排除。** `Regex` 规则在最少字节数到达之前无法判断，只能保持待定。因此只要路由表里有 `Regex` 规则，未匹配的流量通常会一直等到匹配超时。
+3. **`Regex` 不能提前排除。** `Regex` 规则在最少字节数到达之前无法判断，只能保持待定。因此只要路由表里有 `Regex` 规则，未匹配的流量通常会一直等到匹配超时。最少字节数由表达式推出，其中 `.`、`\d` 和字符类各算 1 字节。
 4. **大小写。** `Magic` 始终区分大小写。`caseInsensitive` 只对 `Prefix` 和 `Regex` 生效。
 5. **选定。** 一旦不再有待定的规则，就在已命中的规则中按上面的优先级顺序选定获胜规则。
 
@@ -570,10 +572,10 @@ axis/
 ├── internal/
 │   ├── apis/               # [已有] Receiver / Protocol / Parser / Sink 类型
 │   ├── controller/         # [已有] 校验 CR 并生成 Deployment、Service、ServiceAccount、Role
-│   ├── identify/           # [已有] 共享识别库：规则和帧头声明的编译，Operator 校验和 Dispatcher/核心进程共用
+│   ├── identify/           # [已有] 共享识别库：规则和帧头声明的编译、预编译路由表、嗅探，Operator 校验和 Dispatcher/核心进程共用
 │   ├── protocolcore/       # [规划] 核心进程：帧头预解析、Parser 注册表、Detector 询问、连接移交和 NoParser 死信
 │   ├── receiver/           # [规划] Receiver 转发逻辑
-│   ├── dispatcher/         # [规划] 路由表、热加载、连接移交和死信写入
+│   ├── dispatcher/         # [已有] 路由表和热加载；[规划] 连接中继和死信写入（第 6、7 步）
 │   ├── deadletter/         # [规划] 死信记录和写入
 │   ├── event/              # [已有] topic / outbox / 投递语义抽象
 │   └── sink/               # [已有，待改] 当前是 PostgreSQL sink，目标为按 Sink CRD 启动的 sink
@@ -702,14 +704,14 @@ go build -o bin/axis ./cmd/axis
 
 每一步完成并通过测试后，再开始下一步。
 
-第 1～3 步已完成（PR #14、PR #15 和本 PR）。
+第 1～4 步已完成（PR #14、PR #15，以及第 3、4 步的 PR）。
 
 | 步骤 | 内容 |
 |---|---|
 | 1 | 修复识别缺陷并添加回归测试。**已完成**（PR #14）。 |
 | 2 | 把识别代码抽取为共享库 `internal/identify`。**已完成**（PR #15）。 |
 | 3 | 把 CRD 改为 Receiver、Protocol、Parser 和 Sink，移除 Pipeline；Operator 为 Protocol 生成核心进程、为 Parser 生成 Deployment 和 Service。共享识别库加上帧头声明的编译和预解析。**已完成**。 |
-| 4 | 实现 Dispatcher 的路由表和热加载。 |
+| 4 | 实现 Dispatcher 的路由表和热加载。**已完成**。 |
 | 5 | 实现核心进程：Parser 注册、Detector 询问、按 priority 选择、连接移交。 |
 | 6 | 实现死信写入：Dispatcher 和核心进程各自接入。 |
 | 7 | 实现 Receiver 和 Dispatcher 的入口。 |
