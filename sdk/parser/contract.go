@@ -8,16 +8,20 @@ import (
 	"time"
 )
 
-// Message is the parser output exchanged on a Pipeline output topic. It
-// contains protocol facts and deliberately excludes business field names and
-// semantic units; mapping systems translate element codes into storage or
-// presentation schemas.
+// Message is the record a Parser publishes to its output topic. It contains
+// protocol facts and deliberately excludes business field names and semantic
+// units; mapping systems translate element codes into storage or presentation
+// schemas.
 type Message struct {
 	// MessageID identifies the parsed source frame. Ingestion may generate it
 	// when the protocol parser does not provide one.
 	MessageID string `json:"messageId,omitempty"`
-	// Protocol is the Protocol resource name or stable protocol identifier.
+	// Protocol is the name of the Protocol the Parser belongs to. Every Parser
+	// of one Protocol reports the same value.
 	Protocol string `json:"protocol"`
+	// Parser is the name of the Parser that produced the record. Several
+	// Parsers can belong to one Protocol; this field tells their records apart.
+	Parser string `json:"parser"`
 	// DeviceCode is the protocol-level station or device address.
 	DeviceCode string `json:"deviceCode,omitempty"`
 	// FunctionCode is the protocol message type without semantic mapping.
@@ -54,6 +58,9 @@ type Observation struct {
 func (message Message) Validate() error {
 	if message.Protocol == "" {
 		return errors.New("parser message protocol is required")
+	}
+	if message.Parser == "" {
+		return errors.New("parser message parser is required")
 	}
 	if len(message.Observations) == 0 {
 		return nil

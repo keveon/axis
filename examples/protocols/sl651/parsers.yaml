@@ -1,0 +1,44 @@
+# sl651 下面的 Parser。每个 Parser 是一个独立部署单元，进程里既有 Detector 也有 Codec。
+# 新增一个变体只需要新建一个 Parser 对象，不需要修改 Protocol 或已有的 Parser。
+#
+# 这两个 Parser 演示同一帧头家族的变体如何分工：
+#   nwjc     —— Detector 按站点登记表认领，priority 高。
+#   standard —— 处理其余站点。
+apiVersion: axis.keveon.com/v1alpha1
+kind: Parser
+metadata:
+  name: nwjc
+spec:
+  # 所属的 Protocol，必填。必须与 Parser 在同一个命名空间。
+  protocolRef: sl651
+  # 多个 Parser 都认领同一帧时，数值小的胜出；相同时按名称排序。可选，默认 100。
+  priority: 100
+  # Parser 镜像，必填。同一个镜像里既有 Detector 也有 Codec。隔离集群中必须指向内部 Registry。
+  # Operator 为本 Parser 生成 Deployment sl651-nwjc 和 Service sl651-nwjc（端口 9000）。
+  image: registry.internal.example.com/parsers/nwjc:1.0.0
+  # 这个变体特有的设置。这里放 nwjc 的站点登记表：Detector 按 stationAddress 查它决定是否认领。
+  # Operator 注入的变量（AXIS_*）不要写在这里。
+  env:
+    - name: NWJC_STATIONS
+      valueFrom:
+        configMapKeyRef:
+          name: nwjc-stations
+          key: stations
+  # Parser 的副本数。可选，默认 1，最小为 0。大于 1 时每个 Pod 各自向核心进程注册。
+  replicas: 1
+  # outputTopic 可选，是 Parser 发布解析记录的 subject。
+  # 留空时为 axis.<namespace>.<protocol>.<parser>，本例为 axis.<namespace>.sl651.nwjc。
+---
+apiVersion: axis.keveon.com/v1alpha1
+kind: Parser
+metadata:
+  name: standard
+spec:
+  protocolRef: sl651
+  # 比 nwjc 大：只有 nwjc 不认领时才会轮到它。
+  # 使用站点登记表时，standard 的 Detector 也应当查同一份清单，只认领标记为标准 SL651 的站点，
+  # 否则 nwjc 的 Parser 没有部署时，nwjc 站点的报文会被错误地交给它。
+  priority: 200
+  image: registry.internal.example.com/parsers/sl651-standard:1.0.0
+  replicas: 1
+  # outputTopic 留空时为 axis.<namespace>.sl651.standard。

@@ -18,19 +18,20 @@
 
 ---
 
-> **当前状态**：本文档描述的是目标设计，不是代码的现状。仓库中的代码正在从旧设计迁移到这套设计：`Receiver`、`Dispatcher` 和 `Sink` CRD 尚未实现，目前也没有可以端到端运行的链路。文中凡与现有代码行为不同的地方，都会说明现状。迁移的步骤见 [AGENTS.md](./AGENTS.md)。
+> **当前状态**：本文档描述的是目标设计，不是代码的现状。仓库中的代码正在从旧设计迁移到这套设计：`Receiver`、`Dispatcher`、`Parser` 和 `Sink` CRD 尚未实现，目前也没有可以端到端运行的链路。文中凡与现有代码行为不同的地方，都会说明现状。迁移的步骤见 [AGENTS.md](./AGENTS.md)。
 
 ## Axis 是什么？
 
-Axis 是一个运行在 K3s 上的 Kubernetes Operator。设备通过 TCP 或 UDP 发送遥测帧。Axis 接受这些连接，判断每个连接使用的是哪种协议，把连接交给对应的解析器，再把解析后的记录写入数据库或转发到其他目标。它的目标环境是多数节点没有互联网的集群，所有镜像都从内部 Registry 拉取。
+Axis 是一个运行在 K3s 上的 Kubernetes Operator。设备通过 TCP 或 UDP 发送遥测帧。Axis 接受这些连接，判断每个连接属于哪个协议家族，再判断由该家族的哪个解析器处理，把连接交给它，再把解析后的记录写入数据库或转发到其他目标。它的目标环境是多数节点没有互联网的集群，所有镜像都从内部 Registry 拉取。
 
-Axis 不自建 API Server、调度器、节点 Agent、etcd 存储或 systemd 管理。它只保留三个领域 CRD，其余能力交给 Kubernetes 原生资源和生态组件。
+Axis 不自建 API Server、调度器、节点 Agent、etcd 存储或 systemd 管理。它只保留四个领域 CRD，其余能力交给 Kubernetes 原生资源和生态组件。
 
-数据路径上有四个组件。它们之间只通过字节流和 topic 连接，没有任何一个 CR 负责编排另一个 CR。
+数据路径上有五个组件。它们之间只通过字节流、注册连接和 topic 连接，没有任何一个 CR 负责编排另一个 CR。
 
 - **Receiver**：在一个端口上接受设备连接并转发。它不含协议知识，也不做规则匹配。Receiver 指定了一个 Protocol 时，所有连接直接交给该 Protocol 的 Service；没有指定时，连接交给 Dispatcher。
-- **Dispatcher**：Axis 内置的组件，以 Deployment（2 副本）加 ClusterIP Service 的形式提供，不是 CRD。它读取连接开头的字节，逐条评估同一命名空间下所有 Protocol 的规则，然后把整个连接交给胜出规则所属的 Protocol。没有规则胜出，或胜出的 Protocol 的 Parser 无法连接时，由它把原始字节写入死信。
-- **Protocol**：一个 CRD，既声明如何识别一种协议，本身又是 Parser 的部署单元。用户只编写 Protocol 对象，Operator 为它生成 Deployment 和 Service。识别规则是对象中的数据，Parser 进程不需要提供识别接口，因此可以用任何语言编写。
+- **Dispatcher**：Axis 内置的组件，以 Deployment（2 副本）加 ClusterIP Service 的形式提供，不是 CRD。它读取连接开头的字节，逐条评估同一命名空间下所有 Protocol 的规则，然后把整个连接交给胜出规则所属的 Protocol。没有规则胜出，或胜出的 Protocol 的 Service 无法连接时，由它把原始字节写入死信。
+- **Protocol**：一个 CRD，对应一个「帧头家族」。它声明帧头的布局、Dispatcher 用的识别规则，以及一个**核心进程**的部署方式。`Service/<protocol>` 后面是核心进程：它预解析帧头，询问这个 Protocol 下所有已注册的 Parser「这帧是不是你的」，把连接交给胜出的那个。核心进程由 Axis 提供，不含任何具体协议的解析逻辑。
+- **Parser**：一个 CRD，对应一个具体的协议变体。Parser 进程里有两部分：**Detector** 回答「这帧是不是我的」，**Codec** 解析报文并发布结果。Parser 独立部署，启动后向所属 Protocol 的核心进程注册。新增一个变体只需要新建一个 Parser 对象，Protocol 和已有的 Parser 都不用改。Parser 可以用任何语言编写。
 - **Sink**：读取一个 topic，把记录写入数据库或其他目标。它是独立的 CRD。
 
 设备流量通过普通的 Kubernetes Service 进入集群。Gateway API 是可选的。Kubernetes 内置的 Ingress 只能路由 HTTP/HTTPS，所以不能用它接入设备流量。HTTP 报文入口目前不支持。
@@ -40,33 +41,40 @@ Axis 不自建 API Server、调度器、节点 Agent、etcd 存储或 systemd �
 ```mermaid
 graph LR
     devices["设备"] --> receiver["Receiver"]
-    receiver -- "指定 protocolRef<br/>模式 a" --> svcNWJC["Service/nwjc"]
-    svcNWJC --> parserNWJC["Protocol nwjc<br/>Parser"]
+    receiver -- "指定 protocolRef<br/>模式 a" --> svcSL651["Service/sl651"]
+    svcSL651 --> coreSL651["sl651 核心进程"]
     receiver -- "未指定 protocolRef<br/>模式 b" --> dispatcher["Dispatcher"]
-    dispatcher -- "匹配" --> svcNWJC
-    dispatcher -- "匹配" --> svcSL651["Service/sl651-2014"]
-    svcSL651 --> parserSL651["Protocol sl651-2014<br/>Parser"]
-    dispatcher -- "无匹配<br/>或 Parser 不可达" --> deadletter[("死信 stream<br/>AXIS_DEADLETTER")]
-    parserNWJC --> topicNWJC[["输出 topic<br/>axis.default.nwjc"]]
-    parserSL651 --> topicSL651[["输出 topic<br/>axis.default.sl651-2014"]]
+    dispatcher -- "匹配 7E 7E" --> svcSL651
+    dispatcher -- "匹配 ##" --> svcHJ212["Service/hj212"]
+    svcHJ212 --> coreHJ212["hj212 核心进程"]
+    dispatcher -- "无匹配<br/>或 Service 不可达" --> deadletter[("死信 stream<br/>AXIS_DEADLETTER")]
+    coreSL651 -- "Detector 认领" --> parserNWJC["Parser nwjc<br/>Detector + Codec"]
+    coreSL651 -- "Detector 认领" --> parserStd["Parser standard<br/>Detector + Codec"]
+    coreSL651 -- "没有 Parser 认领" --> deadletter
+    coreHJ212 --> parserHJ212["Parser hj212"]
+    parserNWJC --> topicNWJC[["输出 topic<br/>axis.default.sl651.nwjc"]]
+    parserStd --> topicStd[["输出 topic<br/>axis.default.sl651.standard"]]
+    parserHJ212 --> topicHJ212[["输出 topic<br/>axis.default.hj212.hj212"]]
     topicNWJC --> sink["Sink"]
-    topicSL651 --> sink
+    topicStd --> sink
+    topicHJ212 --> sink
     deadletter -- "由读取死信 topic 的 Sink 消费" --> sink
     sink --> db[("数据库或其他目标")]
 ```
 
-图中的 Parser 都通过各自的 Service 接收连接：模式 a 由 Receiver 连接该 Protocol 的 Service，模式 b 由 Dispatcher 连接，Dispatcher 不会绕过 Service 直连 Parser 的 Pod。两个 Parser 对应同一命名空间里的两个 Protocol，示例使用的命名空间是 `default`。输出 topic 的默认名称是 `axis.<namespace>.<protocol 名称>`。
+图中 `sl651` 是一个 Protocol，下面挂了两个 Parser（`nwjc` 和 `standard`）；`hj212` 是另一个 Protocol，只有一个 Parser。示例使用的命名空间是 `default`。Parser 在启动后向所属 Protocol 的核心进程注册（图中未画出注册连接）。输出 topic 的默认名称是 `axis.<namespace>.<protocol>.<parser>`。
 
 死信不会自动进入数据库。需要有 Sink 读取死信 topic，图中才成立，见「死信」一节。
 
-Operator 负责调和 `Protocol`、`Receiver` 和 `Sink`，并为每个 Protocol 生成 Deployment 和 Service。Operator 只管理 Kubernetes 资源，它不连接数据库，也不解析报文。
+Operator 负责调和 `Protocol`、`Parser`、`Receiver` 和 `Sink`，为每个 Protocol 生成核心进程的 Deployment 和 Service，为每个 Parser 生成 Deployment 和 Service。Operator 只管理 Kubernetes 资源，它不连接数据库，也不解析报文。
 
 ## 资源模型
 
 | CRD | 职责 | 不承担的职责 |
 |---|---|---|
 | **Receiver** | 声明接受设备连接的端口和传输方式；可以指定一个 Protocol | 协议识别、规则匹配、报文解析 |
-| **Protocol** | 声明带优先级的识别规则、Parser 镜像和输出 topic，并作为 Parser 的部署单元 | 数据库写入、凭据保存 |
+| **Protocol** | 声明一个帧头家族：帧头布局、Dispatcher 用的识别规则、核心进程的部署方式 | 任何变体的解析逻辑、数据库写入、凭据保存 |
+| **Parser** | 声明一个变体：所属的 Protocol、优先级、Parser 镜像、输出 topic。一个 Parser 进程里既有 Detector 也有 Codec | 帧头布局、Protocol 之间的识别规则、数据库写入、凭据保存 |
 | **Sink** | 声明读取哪个 topic、写入哪种目标，并作为该 Sink 自身的部署单元 | 数据库实例管理、协议解析 |
 
 Dispatcher 不是 CRD，由 Axis 内置提供，名称固定为 `axis-dispatcher`，部署在 `axis-system` 命名空间。
@@ -75,7 +83,8 @@ Operator 为各组件生成的对象名称如下：
 
 | 组件 | Deployment | Service | 端口 |
 |---|---|---|---|
-| Parser（每个 Protocol 一个） | `<protocol>-parser` | `<protocol>` | port 9000，targetPort `parser` |
+| Protocol 核心进程（每个 Protocol 一个） | `<protocol>-core` | `<protocol>` | port 9000，targetPort `core` |
+| Parser（每个 Parser 一个） | `<protocol>-<parser>` | `<protocol>-<parser>` | port 9000，targetPort `codec` |
 | Receiver（每个 Receiver 一个） | `<receiver>-receiver` | `<receiver>` | port 和 targetPort 都是 `spec.port` |
 | Dispatcher（`axis-system` 命名空间） | `axis-dispatcher` | `axis-dispatcher` | port 9100 |
 
@@ -97,16 +106,18 @@ Kubernetes 原生资源承担平台基础设施：
 
 | 模式 | Receiver 的声明 | 连接的去向 | 是否识别协议 |
 |---|---|---|---|
-| a | `spec.protocolRef` 指定一个 Protocol | 直接交给该 Protocol 的 Service | 否 |
-| b | 不指定 Protocol | 交给 Dispatcher 的 Service | 是，由 Dispatcher 完成 |
+| a | `spec.protocolRef` 指定一个 Protocol | 直接交给该 Protocol 核心进程的 Service | 不经过 Dispatcher。核心进程仍然在该 Protocol 内部选择 Parser |
+| b | 不指定 Protocol | 交给 Dispatcher 的 Service | 是，由 Dispatcher 在 Protocol 之间选择；Protocol 内部再由核心进程选择 Parser |
 
-模式 a 适用于一个端口只接收一种协议的情况。模式 b 适用于多种协议共用一个端口的情况。
+模式 a 适用于一个端口只接收一个协议家族的情况。模式 b 适用于多个协议家族共用一个端口的情况。
 
-模式 a 下连接不经过 Dispatcher。因此 Receiver 指定的 Protocol 规则无效时，Receiver 自己的状态会变为 `Ready=False`（`ProtocolResolved` 条件为 `False`，原因是 `ProtocolInvalid`）。模式 b 下规则无效的 Protocol 不进入路由表，只在它自己的状态中报告。
+模式 a 下连接不经过 Dispatcher。因此 Receiver 指定的 Protocol 规则或帧头声明无效时，Receiver 自己的状态会变为 `Ready=False`（`ProtocolResolved` 条件为 `False`，原因是 `ProtocolInvalid`）。模式 b 下规则无效的 Protocol 不进入路由表，只在它自己的状态中报告。
 
 ### 识别语义
 
-本节描述的是迁移后的目标行为。现有代码在 `requireBinary` 上有已知缺陷，行为与此不同，见本节末尾和「开发」一节。
+识别分两层。**Protocol 之间**（不同帧头家族）由 Dispatcher 按规则匹配，规则是 `Protocol` 对象中的数据。**Protocol 内部**（同一帧头家族的变体）由核心进程询问各 Parser 的 Detector 来选择。
+
+#### Protocol 之间：Dispatcher 的规则
 
 Dispatcher 读取连接开头的字节，用它们评估同一命名空间下所有 Protocol 的规则。规则沿用现有的字段：`Magic`、`Prefix`、`Regex` 三种类型，`Text` 或 `Base64` 编码，以及可选的 `offset`、`caseInsensitive`、`priority` 和 `requireBinary`。`requireBinary` 用来限定固定偏移处的原始字节。
 
@@ -118,74 +129,77 @@ Dispatcher 读取连接开头的字节，用它们评估同一命名空间下所
 - **大小写**：`Magic` 始终区分大小写。`caseInsensitive` 只作用于 `Prefix` 和 `Regex`，默认是 `false`。
 - **选择胜出的规则**：只要还有规则处于待定状态，即使已经有规则命中，Dispatcher 也会继续读取，避免较短的低优先级规则抢先。不再有待定规则时，在已命中的规则中选择胜出者：`priority` 数值小的优先；数值相同时，所属 Protocol 的「命名空间/名称」排序靠前的优先；同一 Protocol 内数值相同的规则，声明在前的优先。
 - **超时和缓冲上限**：匹配超时和缓冲上限按该命名空间路由表中的 Protocol 计算。超时取其中最小的值，没有 Protocol 设置时是 5 秒。缓冲取其中最大的值，没有 Protocol 设置时是 4096 字节。
-
-nwjc 和 sl651-2014 是说明优先级的一个例子。nwjc 是 SL651 的地区变体，两种协议的帧都以 `7E 7E` 开头，所以两条规则都增加了 `requireBinary` 限定，并使用了不同的优先级。
-
-| Protocol | 规则 | `priority` | `requireBinary` |
-|---|---|---|---|
-| nwjc | `Magic`，值 `fn4=`（`7E 7E`） | 100 | 偏移 2，值 `3Q==`（`0xDD`），长度 1 |
-| sl651-2014 | `Magic`，值 `fn4=`（`7E 7E`） | 110 | 偏移 2，值 `AAA=`（`0x00`），长度 1 |
-| hj212-2017 | `Prefix`，值 `##` | 100 | 无 |
-
-hj212-2017 的 `priority` 也是 100，与 nwjc 相同。这不冲突，因为 hj212 的帧头与另外两种协议不重叠。
-
-设备发送 `7E 7E DD ...` 时，两条规则的最小匹配长度都是 3 个字节（偏移 2 加长度 1）。前两个字节到达后，两条规则都处于待定状态，没有被排除。第三个字节到达后，两条规则都可以判定：nwjc 的限定满足，sl651-2014 的限定不满足，nwjc 的规则胜出。sl651-2014 的限定要求地址首字节是 `0x00`。因此，以 `7E 7E` 开头、但地址首字节既不是 `0xDD` 也不是 `0x00` 的帧不匹配任何规则，会以 `NoMatch` 为原因写入死信。
-
-如果两个不同 Protocol 的规则在同一个命名空间里有相同的 `priority` 数值，而且它们的规则类型可能重叠，Operator 会发出名为 `PriorityCollision` 的 Warning 事件。这只是警告，Operator 不会拒绝这个对象。
-
-**与现有代码的差异**：现有识别代码（`internal/ingress`）的行为还不是上面描述的样子。`requireBinary` 限定所需的字节还没有到达时，规则会被判定为不匹配，而不是待定；规则的最小匹配长度也没有把限定所需的字节计算在内。所以设备逐字节地发送 `7E 7E DD 11 22` 时，只读到前两个字节，两条规则就都因为「偏移 2 处的字节不匹配」被排除，Dispatcher 在第三个字节到达之前就判定为无匹配。只加载 nwjc 一个 Protocol 时结果也一样。修复方法是：编译规则时把每个限定的「偏移量加长度」计入最小匹配长度，并让 `matchBinaryQualifier` 和 `matchCompiledRule` 在这些字节缺失时返回「不完整」而不是「不匹配」。回归测试逐字节地向 `SniffProtocol` 送入 `7E 7E DD 11 22`，断言 nwjc 胜出，包括同时加载了带 `0x00` 限定的 sl651-2014 的情况。这是迁移的第 1 步。
-
-### Dispatcher 的路由规则
-
 - Dispatcher 只考虑与 Receiver 处于同一命名空间的 Protocol。
-- Parser 尚未就绪的 Protocol 仍然参与匹配。如果它匹配成功，而它的 Service 无法连接，连接以 `ParserUnreachable` 为原因写入死信。
-- 不允许跳过未就绪的 Protocol。否则在 nwjc 滚动更新期间，nwjc 的报文会被交给 sl651-2014 的 Parser。
+- 核心进程尚未就绪的 Protocol 仍然参与匹配。如果它匹配成功，而它的 Service 无法连接，连接以 `ParserUnreachable` 为原因写入死信。
+- 不允许跳过未就绪的 Protocol。否则某个 Protocol 滚动更新期间，它的报文会被交给帧头相近的另一个 Protocol。
 - 规则无法编译的 Protocol 不进入路由表，并在状态中以 `RulesValid=False` 报告。
 - 没有任何规则胜出的连接会写入死信，原因是 `NoMatch` 或 `MatchTimeout`，见「死信」一节。
 - Protocol 新增、修改或删除后，Dispatcher 重新加载路由表，不需要重启。
+- 如果两个不同 Protocol 的规则在同一个命名空间里有相同的 `priority` 数值，而且它们的规则类型可能重叠，Operator 会发出名为 `PriorityCollision` 的 Warning 事件。这只是警告，Operator 不会拒绝这个对象。
 
-Dispatcher 对每个连接都要遍历路由表中所有的规则。目前只有三种协议，匹配的开销在微秒级。
+Dispatcher 对每个连接都要遍历路由表中所有的规则。目前只有两个 Protocol，匹配的开销在微秒级。
+
+#### Protocol 内部：Detector
+
+Dispatcher 选定 Protocol 后，连接到达它的核心进程。核心进程做四件事：
+
+1. **预解析帧头。** 按 `Protocol.spec.header` 的声明查看（peek）帧头字节并解析出字段，不消费它们。报文体不预解析，那是 Parser 的事。
+2. **询问 Detector。** 把解析出的字段连同连接开头的一小段原文，通过注册连接发给这个 Protocol 下所有已注册的 Parser。每个 Parser 的 Detector 回答「认领」或「不认领」，超时视为不认领。
+3. **选择。** 在认领的 Parser 中，`priority` 数值小的胜出；相同时按名称排序。没有 Parser 认领时，连接以 `NoParser` 为原因写入死信。
+4. **移交。** 把整条设备连接交给胜出 Parser 的 Codec。
+
+检测的单位是连接，一条连接只检测一次。
+
+#### 同一帧头的变体：nwjc 和 SL651-2014
+
+nwjc 是 SL651 的地区变体。两者的帧头完全相同，只有报文体中数据要素的编码不同。所以它们是同一个 Protocol（`sl651`）下的两个 Parser，Dispatcher 只需要一条「以 `7E 7E` 开头」的规则。
+
+两者的区别由 nwjc 的 Detector 判断。参考实现验证过两种方式：按帧头中的测站编码查站点登记表（主要方式，也是唯一能处理心跳帧的方式），或者看报文体偏移 8、9 两个字节（`F1 F1` 是标准 SL651，`00 F1` 是 nwjc）。第二种方式需要看到第 24 个字节，所以核心进程交给 Detector 的原文默认取连接的前 64 字节。
+
+**不要用帧偏移量 2 处的字节区分它们。** 早期文档用 `DD` 和 `00` 区分，并把这个字节叫「地址首字节」，这是错的：它是中心站地址，每个站点都不一样。
 
 ### 连接交接
 
-交给 Parser 的连接就是设备的字节流，逐字节一致，顺序不变。连接总是建立到 Protocol 的 Service（`<protocol>`，端口 9000）。
+交给 Parser 的连接就是设备的字节流，逐字节一致，顺序不变。连接先建立到 Protocol 核心进程的 Service（`<protocol>`，端口 9000），核心进程再连接 Parser 的 Codec。核心进程只查看帧头、不消费，所以 Codec 读到的第一个字节仍然是设备发出的第一个字节。
 
-在 Receiver 和 Dispatcher 之间，字节流的前面有一个小头部：依次是魔数、版本和长度，后面是一段 JSON，包含 `receiver`、`namespace`、`transport`、`remoteAddr` 和 `receivedAt`。Dispatcher 在识别协议之前消费这个头部，不会把它发给 Parser。模式 a 下 Receiver 不写入头部。
+在 Receiver 和 Dispatcher 之间，字节流的前面有一个小头部：依次是魔数、版本和长度，后面是一段 JSON，包含 `receiver`、`namespace`、`transport`、`remoteAddr` 和 `receivedAt`。Dispatcher 在识别协议之前消费这个头部，把同一段 JSON 转交给核心进程（核心进程写死信时要用），不会把它发给 Parser。模式 a 下 Receiver 不写入头部。
 
-Parser 收到的输入有两种分帧方式，由 Protocol 的 `spec.transport` 决定：
+Parser 收到的输入有两种分帧方式，由所属 Protocol 的 `spec.transport` 决定：
 
 | `spec.transport` | `AXIS_INPUT_FRAMING` | Parser 收到的内容 |
 |---|---|---|
 | `TCP`（默认） | `stream` | 设备的原始字节流，分帧由 Parser 自己完成 |
 | `UDP` | `lengthPrefix` | 每个 frame 是 4 字节的大端长度，后面跟着一个数据报 |
 
-Operator 根据每个 Protocol 的 `spec.transport` 注入 `AXIS_INPUT_FRAMING`。Parser 必须读取这个变量，因为同一个镜像可能用于任意一种传输方式。Receiver 的 `transport` 必须与它指定的 Protocol 的 `spec.transport` 一致，模式 a 下 Operator 会校验这一点。这也是 `spec.transport` 必须填写的原因。
+Operator 根据每个 Parser 所属 Protocol 的 `spec.transport` 注入 `AXIS_INPUT_FRAMING`。Parser 必须读取这个变量，因为同一个镜像可能用于任意一种传输方式。Receiver 的 `transport` 必须与它指定的 Protocol 的 `spec.transport` 一致，模式 a 下 Operator 会校验这一点。这也是 `spec.transport` 必须填写的原因。
 
 ### UDP
 
-UDP 数据报是自包含的，因此指定了 Protocol 的 Receiver 可以不经过 Dispatcher，直接把数据报交给该 Protocol 的 Service。不指定 Protocol 的 UDP Receiver 仍然把数据报交给 Dispatcher 识别。
+UDP 数据报是自包含的，因此指定了 Protocol 的 Receiver 可以不经过 Dispatcher，直接把数据报交给该 Protocol 核心进程的 Service。不指定 Protocol 的 UDP Receiver 仍然把数据报交给 Dispatcher 识别。核心进程对每个数据报单独询问 Detector 并选择 Parser。
 
-数据报通过 TCP 交给 Parser，格式是 4 字节的大端长度，后面跟着数据报本身（即 `AXIS_INPUT_FRAMING=lengthPrefix`）。因此 Parser 不需要打开 UDP socket。
+数据报通过 TCP 交给核心进程和 Parser，格式是 4 字节的大端长度，后面跟着数据报本身（即 `AXIS_INPUT_FRAMING=lengthPrefix`）。因此 Parser 不需要打开 UDP socket。
 
 ### 回复方向
 
-Receiver 和 Dispatcher 都在两个方向上转发数据。SL651 这类协议需要回复帧，设备在收不到回复时会重发。
+Receiver、Dispatcher 和核心进程都在两个方向上转发数据。SL651 这类协议需要回复帧，设备在收不到回复时会重发。
 
 ### 滚动更新
 
-Protocol 或 Dispatcher 的滚动更新会中断正在处理的连接，这是已经接受的取舍。Parser 有 60 秒的终止宽限期，必须把它已经收到的内容至少发布一次。Dispatcher 部署为 2 个副本，`maxUnavailable` 为 0，并配有 PodDisruptionBudget。
+Protocol 核心进程、Parser 或 Dispatcher 的滚动更新会中断正在处理的连接，这是已经接受的取舍。Parser 有 60 秒的终止宽限期，必须把它已经收到的内容至少发布一次；它先断开注册连接，再处理已接受的连接。核心进程固定 1 个副本（原因见 [设计文档](./docs/design.md)），重启后 Parser 自动重新注册。Dispatcher 部署为 2 个副本，`maxUnavailable` 为 0，并配有 PodDisruptionBudget。
+
+单个 Parser 的滚动更新不影响其他 Parser。
 
 ## 死信
 
-没有任何规则胜出的流量，以及无法交给 Parser 的流量，都不能直接丢弃，所以 Dispatcher 把这些连接的原始字节写入死信。以下几种情况会写入死信：没有规则胜出，匹配到的 Parser 无法连接，或 Parser 在处理过程中关闭了连接。
+没有任何规则胜出的流量、无法交给 Protocol 的流量，以及 Protocol 内部没有 Parser 认领的流量，都不能直接丢弃，所以 Axis 把这些连接的原始字节写入死信。写入者有两个：Dispatcher 负责「没有规则胜出」「匹配到的 Protocol 无法连接」；Protocol 核心进程负责「没有 Parser 认领」「Parser 中途关闭」。
 
-Dispatcher 通过一个有界的内存队列写入死信，所以存储变慢或不可用时，已经接受的流量不会被阻塞。代价是死信只能尽力而为，不保证每条记录都能保存下来。队列已满、NATS 不可用或 stream 已满时，记录会被丢弃并计数。
+死信通过一个有界的内存队列写入，所以存储变慢或不可用时，已经接受的流量不会被阻塞。代价是死信只能尽力而为，不保证每条记录都能保存下来。队列已满、NATS 不可用或 stream 已满时，记录会被丢弃并计数。
 
 | 项目 | 默认值 |
 |---|---|
 | stream | `AXIS_DEADLETTER` |
 | stream 绑定的 subject | `axis-deadletter.>` |
-| 每条记录的 subject | `axis-deadletter.<namespace>.<receiver>.<reason>` |
+| 每条记录的 subject | Dispatcher：`axis-deadletter.<namespace>.<receiver>.<reason>`；核心进程：`axis-deadletter.<namespace>.<receiver>.NoParser`，模式 a 下没有 Receiver 名称，用 `axis-deadletter.<namespace>.<protocol>.NoParser` |
 | 保留时间 | 7 天 |
 | 最大容量 | 1 GiB |
 | 容量超出时 | 丢弃最旧的记录（`DiscardOld`） |
@@ -193,7 +207,7 @@ Dispatcher 通过一个有界的内存队列写入死信，所以存储变慢或
 
 死信使用单独的 stream，因为现有的 `AXIS_EVENTS` stream 已经拥有 `axis.>` 这个 subject，而两个 stream 的 subject 不能重叠。
 
-Dispatcher 把每条记录发布到一个具体的 subject 上，其中带有命名空间、Receiver 名称和原因。Sink 需要读取死信时，把 `sourceTopic` 设为具体的 subject，或者设为 Sink 实现支持的通配符。现有的消费者按 subject 过滤来绑定，下面的示例使用 `axis-deadletter.default.>`；对通配符的支持在迁移的第 8 步实现。
+每条记录发布到一个具体的 subject 上。Sink 需要读取死信时，把 `sourceTopic` 设为具体的 subject，或者设为 Sink 实现支持的通配符。现有的消费者按 subject 过滤来绑定，下面的示例使用 `axis-deadletter.default.>`；对通配符的支持在迁移的第 9 步实现。
 
 每条记录包含以下字段：
 
@@ -203,11 +217,12 @@ Dispatcher 把每条记录发布到一个具体的 subject 上，其中带有命
 | `id` | 记录 ID |
 | `reason` | 写入死信的原因 |
 | `transport` | 传输方式 |
-| `receiver` | 接收这个连接的 Receiver |
+| `receiver` | 接收这个连接的 Receiver。模式 a 下为空 |
 | `namespace` | 命名空间 |
-| `remoteAddr` | 设备的地址 |
-| `receivedAt` | 接收时间 |
+| `remoteAddr` | 设备的地址。模式 a 下为空 |
+| `receivedAt` | 接收时间。模式 a 下为空 |
 | `protocol` | 匹配到的 Protocol，没有匹配时没有值 |
+| `parser` | 选中的 Parser，没有选中时没有值 |
 | `bytesTotal` | 收到的字节数 |
 | `bytesStored` | 保存的字节数 |
 | `truncated` | 原始字节是否被截断 |
@@ -216,39 +231,49 @@ Dispatcher 把每条记录发布到一个具体的 subject 上，其中带有命
 
 `reason` 的取值：
 
-| 原因 | 含义 |
-|---|---|
-| `NoMatch` | 所有规则都在匹配之前被排除；或者达到了缓冲上限；或者匹配超时已到，并且没有规则处于待定状态 |
-| `MatchTimeout` | 匹配超时已到，并且至少还有一条规则处于待定状态，在等待更多的字节 |
-| `ParserUnreachable` | 有规则胜出，但无法建立到该 Protocol 的 Service 的连接 |
-| `ParserClosedMidStream` | 设备还在发送时，Parser 关闭了连接。记录只保存 Parser 关闭之后从设备读到的字节，最多到每条记录的上限；`bytesTotal` 是到目前为止收到的总字节数 |
+| 原因 | 写入者 | 含义 |
+|---|---|---|
+| `NoMatch` | Dispatcher | 所有规则都在匹配之前被排除；或者达到了缓冲上限；或者匹配超时已到，并且没有规则处于待定状态 |
+| `MatchTimeout` | Dispatcher | 匹配超时已到，并且至少还有一条规则处于待定状态，在等待更多的字节 |
+| `ParserUnreachable` | Dispatcher | 有规则胜出，但无法建立到该 Protocol 核心进程的 Service 的连接 |
+| `ParserClosedMidStream` | 核心进程 | 设备还在发送时，Parser 的 Codec 关闭了连接。记录只保存 Codec 关闭之后从设备读到的字节，最多到每条记录的上限；`bytesTotal` 是到目前为止收到的总字节数 |
+| `NoParser` | 核心进程 | 连接已到达某个 Protocol 的核心进程，但没有任何已注册的 Parser 认领它：所有 Detector 都回答不认领或超时，或者这个 Protocol 下没有已注册的 Parser |
+
+`NoMatch` 是 Dispatcher 层没有任何 Protocol 规则命中；`NoParser` 是 Protocol 已经选定，只是它下面没有 Parser 处理。
 
 原始帧里可能带有设备地址，所以不要把 payload 写入日志。
 
 ## Parser 约定
 
-Parser 的作者需要实现以下约定：
+一个 Parser 进程里有两个角色：**Detector** 回答「这帧是不是我的」，**Codec** 解析报文并发布结果。两者必须一起提供。Parser 的作者需要实现以下约定：
 
-- 在 Operator 分配的端口上监听，目前是 9000。
+- **注册。** 启动后连接所属 Protocol 的核心进程（地址在 `AXIS_CORE_ADDRESS`），发送一条 register 消息，然后保持这条连接不断开。连接断开等于下线，必须自动重连。
+- **Detector。** 通过注册连接应答核心进程的 detect 请求：认领或不认领。超时视为不认领。Detector 只需判断「这帧是不是我的」，不需要识别其他 Protocol。
+- **Codec 监听。** 在 `AXIS_PORT` 指定的端口上监听 TCP。核心进程把设备连接交到这里。
 - 读取环境变量 `AXIS_INPUT_FRAMING`，按它决定如何读取输入。输入可能是设备的原始 TCP 字节流（`stream`），也可能是带 4 字节大端长度前缀的 UDP 数据报（`lengthPrefix`），见上文「连接交接」和「UDP」两节。分帧始终由 Parser 完成。
-- 只向自己的输出 topic 发布消息。输出 topic 默认是 `axis.<namespace>.<protocol 名称>`。
-- 需要回复设备时，把回复帧写回同一条连接。Receiver 和 Dispatcher 会把它转回设备。
-- 收到终止信号后，在 60 秒的宽限期内把已经收到的内容至少发布一次。
-- 不提供识别接口。识别规则写在 Protocol 对象里，由 Dispatcher 使用。
+- 只向自己的输出 topic 发布消息。输出 topic 默认是 `axis.<namespace>.<protocol>.<parser>`。
+- 需要回复设备时，把回复帧写回同一条连接。核心进程、Dispatcher 和 Receiver 会把它转回设备。
+- 同一 Protocol 下的每个 Codec 都要能处理没有数据要素的帧（例如心跳）并写回应答。
+- 收到终止信号后，先断开注册连接，再在 60 秒的宽限期内把已经收到的内容至少发布一次。
 
-因为不需要实现识别逻辑，Parser 可以用任何语言编写。Operator 向 Parser 注入以下环境变量：
+注册连接上交换的是按行分隔的 JSON。选 JSON 是为了让任何语言都能实现，所以 Parser 仍然可以用任何语言编写。线协议的细节见 [设计文档](./docs/design.md) 第 7 节。
+
+Operator 向 Parser 注入以下环境变量：
 
 | 变量 | 含义 |
 |---|---|
-| `AXIS_PORT` | 监听端口 |
+| `AXIS_CORE_ADDRESS` | 所属 Protocol 核心进程的地址，Parser 向它注册 |
+| `AXIS_PARSER_NAME` | Parser 的名称，用于填写记录中的 `parser` 字段 |
+| `AXIS_PARSER_PRIORITY` | Parser 的优先级，注册时上报 |
+| `AXIS_PORT` | Codec 的监听端口 |
 | `AXIS_INPUT_FRAMING` | 输入的分帧方式：`stream` 或 `lengthPrefix`。Parser 必须读取它，因为同一个镜像可能用于 TCP，也可能用于 UDP |
 | `AXIS_NATS_URL` | NATS 地址 |
 | `AXIS_NATS_USER` | NATS 用户名，来自 Secret |
 | `AXIS_NATS_PASSWORD` | NATS 密码，来自 Secret |
-| `AXIS_PROTOCOL_NAME` | 协议名称 |
+| `AXIS_PROTOCOL_NAME` | 所属 Protocol 的名称 |
 | `AXIS_OUTPUT_SUBJECT` | 输出 topic |
 
-NATS 的凭据通过环境变量 `AXIS_NATS_USER` 和 `AXIS_NATS_PASSWORD` 传递，不挂载文件。对任何语言来说这都是最简单的约定。Operator 用 `valueFrom.secretKeyRef` 从 Secret 生成这两个环境变量，凭据的值不会写进 Protocol 对象。能够读取 Pod spec 的人可以看到这两个变量的来源和取值方式，这是 Kubernetes 对「来自 Secret 的环境变量」的常规行为；如果需要更严格的隔离，应当限制读取 Pod 的权限。
+NATS 的凭据通过环境变量 `AXIS_NATS_USER` 和 `AXIS_NATS_PASSWORD` 传递，不挂载文件。对任何语言来说这都是最简单的约定。Operator 用 `valueFrom.secretKeyRef` 从 Secret 生成这两个环境变量，凭据的值不会写进 Parser 对象。能够读取 Pod spec 的人可以看到这两个变量的来源和取值方式，这是 Kubernetes 对「来自 Secret 的环境变量」的常规行为；如果需要更严格的隔离，应当限制读取 Pod 的权限。
 
 Go 开发者可以使用 [`sdk`](./sdk) 模块里的 `sdk/parser.Message` 记录契约。
 
@@ -265,7 +290,7 @@ outbox → publishes topic
 
 PostgreSQL 的数据写入和 outbox 写入在同一个事务中提交。relay 轮询 `axis_outbox_events` 表，按顺序发布未发布的事件，成功后标记 `published_at`。事件 ID 同时作为 JetStream 的 `Nats-Msg-Id` 幂等键。数据库凭据保存在 Secret 中。
 
-这部分逻辑已经实现在 `internal/sink` 和 `internal/event` 中，目前仍由旧的 Pipeline CRD 驱动。迁移后，它由 Sink CRD 驱动：outbox relay 运行在每个 Sink 自己的进程里，每个 Sink 一个 relay。Operator 不连接数据库。不依赖 CNPG 的连接方式是后续的工作，在迁移的第 8 步处理。后续还会支持其他类型的数据库。
+这部分逻辑已经实现在 `internal/sink` 和 `internal/event` 中，目前仍由旧的 Pipeline CRD 驱动。迁移后，它由 Sink CRD 驱动：outbox relay 运行在每个 Sink 自己的进程里，每个 Sink 一个 relay。Operator 不连接数据库。不依赖 CNPG 的连接方式是后续的工作，在迁移的第 9 步处理。后续还会支持其他类型的数据库。
 
 ### Sink 的状态
 
@@ -279,7 +304,7 @@ PostgreSQL 的数据写入和 outbox 写入在同一个事务中提交。relay �
 
 `MySQL`、`HTTP` 和 `NATS` 类型目前只在旧的 Pipeline CRD 中有声明，没有实现。现有的代码遇到这些类型时会直接跳过，不启动任何消费者，Pipeline 的状态仍然显示为健康。
 
-迁移后，使用这些类型的 Sink 会上报 `Ready=False`，原因是 `SinkTypeNotImplemented`，不会再在什么都不做的情况下显示为健康。由 Sink CRD 驱动的实现属于迁移的第 8 步。
+迁移后，使用这些类型的 Sink 会上报 `Ready=False`，原因是 `SinkTypeNotImplemented`，不会再在什么都不做的情况下显示为健康。由 Sink CRD 驱动的实现属于迁移的第 9 步。
 
 每个 Sink 使用自己的 ServiceAccount，只能更新自己的 Sink 状态。Operator 通过 Role 授予这个权限，不与 Sink 共享 Operator 的 ServiceAccount。
 
@@ -320,54 +345,115 @@ Pipeline 移除后，Operator 的以下启动参数会一并移除：
 
 下面的示例表达目标设计。这些 CRD 还没有实现，示例中的字段是目标字段。
 
-Protocol 的字段平铺在 `spec` 下，没有单独的 `parser` 块：
+Protocol 描述一个帧头家族，字段平铺在 `spec` 下：
 
 | 字段 | 是否必填 | 含义 |
 |---|---|---|
-| `spec.transport` | 必须填写 | `TCP` 或 `UDP`，默认值 `TCP`。决定 `AXIS_INPUT_FRAMING` 的值，并用于校验 Receiver 的传输方式是否一致 |
-| `spec.rules[]` | 必填 | 识别规则，至少一条。每条规则包含 `kind`、`value`、`encoding`、`offset`、`caseInsensitive`、`priority`、`requireBinary[]` |
-| `spec.bufferSize` | 可选 | 匹配缓冲的字节数 |
-| `spec.matchTimeout` | 可选 | 匹配超时 |
-| `spec.image` | 必填 | Parser 镜像 |
-| `spec.replicas` | 可选 | Parser 副本数，默认 1，最小值 0 |
-| `spec.resources` | 可选 | Parser 的资源请求和限制，类型是 `corev1.ResourceRequirements` |
-| `spec.env` | 可选 | 协议专用的设置，类型是 `corev1.EnvVar` 的列表。Operator 注入的变量不要写在这里 |
-| `spec.outputTopic` | 可选 | 输出 topic，默认 `axis.<namespace>.<protocol 名称>` |
+| `spec.transport` | 必须填写 | `TCP` 或 `UDP`，默认值 `TCP`。决定注入给 Parser 的 `AXIS_INPUT_FRAMING`，并用于校验 Receiver 的传输方式是否一致 |
+| `spec.header[]` | 必填 | 帧头布局声明，至少一项。每项包含 `name`、`offset`、`length`、`encoding`（`BCD`、`Hex` 或 `ASCII`，默认 `BCD`） |
+| `spec.rules[]` | 必填 | Dispatcher 用的识别规则，至少一条。每条规则包含 `kind`、`value`、`encoding`、`offset`、`caseInsensitive`、`priority`、`requireBinary[]` |
+| `spec.detector.timeout` | 可选 | 核心进程等待 Detector 应答的时间，默认 200ms |
+| `spec.detector.maxFrameBytes` | 可选 | 交给 Detector 的原文上限，默认 64 字节 |
+| `spec.bufferSize` | 可选 | 识别阶段缓冲的字节数 |
+| `spec.matchTimeout` | 可选 | Dispatcher 的匹配超时 |
+| `spec.image` | 必填 | 核心进程的镜像，由 Axis 提供，所有 Protocol 通用 |
+| `spec.replicas` | 可选 | 核心进程的副本数，只能填 1 |
+| `spec.resources` | 可选 | 核心进程的资源请求和限制，类型是 `corev1.ResourceRequirements` |
+| `spec.env` | 可选 | 核心进程的设置，类型是 `corev1.EnvVar` 的列表。Operator 注入的变量不要写在这里 |
 
-一个 Protocol，声明 nwjc 的识别规则：
+Parser 描述一个变体：
+
+| 字段 | 是否必填 | 含义 |
+|---|---|---|
+| `spec.protocolRef` | 必填 | 所属的 Protocol |
+| `spec.priority` | 可选 | 多个 Parser 都认领时，数值小的胜出。默认 100 |
+| `spec.image` | 必填 | Parser 镜像，同一个镜像里既有 Detector 也有 Codec |
+| `spec.port` | 可选 | Codec 的监听端口，默认 9000 |
+| `spec.replicas` | 可选 | 副本数，默认 1，最小值 0 |
+| `spec.resources` | 可选 | 资源请求和限制，类型是 `corev1.ResourceRequirements` |
+| `spec.env` | 可选 | 这个变体专用的设置，类型是 `corev1.EnvVar` 的列表 |
+| `spec.outputTopic` | 可选 | 输出 topic，默认 `axis.<namespace>.<protocol>.<parser>` |
+
+一个 Protocol（`sl651`）和它下面的两个 Parser（`nwjc` 和 `standard`）：
 
 ```yaml
 apiVersion: axis.keveon.com/v1alpha1
 kind: Protocol
 metadata:
-  name: nwjc
+  name: sl651
 spec:
   transport: TCP
+  image: registry.internal.example.com/axis/protocol-core:1.0.0
+  # 所有 SL651 变体共有的前 14 个字节。
+  header:
+    - name: startMark
+      offset: 0
+      length: 2
+      encoding: Hex
+    - name: centerAddress     # 中心站地址，每个站点不同，不能用来识别变体
+      offset: 2
+      length: 1
+    - name: stationAddress    # 测站编码，Detector 按它查站点登记表
+      offset: 3
+      length: 5
+    - name: password
+      offset: 8
+      length: 2
+    - name: functionCode
+      offset: 10
+      length: 1
+    - name: bodyLength
+      offset: 11
+      length: 2
+    - name: bodyStartMark
+      offset: 13
+      length: 1
   rules:
     - kind: Magic
-      value: "fn4="       # 7E 7E
+      value: "fn4="          # 7E 7E。nwjc 和标准 SL651 的帧头相同，不需要其他限定
       encoding: Base64
       priority: 100
-      requireBinary:
-        - offset: 2
-          value: "3Q=="   # DD
-          length: 1
+  # Deployment（sl651-core）和 Service（sl651）由 Operator 生成。
+---
+apiVersion: axis.keveon.com/v1alpha1
+kind: Parser
+metadata:
+  name: nwjc
+spec:
+  protocolRef: sl651
+  # nwjc 的 Detector 按站点登记表认领，所以优先级高。
+  priority: 100
   image: registry.internal.example.com/parsers/nwjc:1.0.0
-  # outputTopic 默认是 axis.<namespace>.<protocol 名称>，不需要填写。
-  # Deployment（nwjc-parser）和 Service（nwjc）由 Operator 生成。
+  env:
+    - name: NWJC_STATIONS
+      valueFrom:
+        configMapKeyRef:
+          name: nwjc-stations
+          key: stations
+  # outputTopic 默认是 axis.<namespace>.sl651.nwjc，不需要填写。
+  # Deployment 和 Service（sl651-nwjc）由 Operator 生成。
+---
+apiVersion: axis.keveon.com/v1alpha1
+kind: Parser
+metadata:
+  name: standard
+spec:
+  protocolRef: sl651
+  priority: 200
+  image: registry.internal.example.com/parsers/sl651-standard:1.0.0
 ```
 
-模式 a 的 Receiver。所有连接直接交给 nwjc 的 Service，不做识别。Receiver 的 `transport` 必须与 Protocol 的 `spec.transport` 一致：
+模式 a 的 Receiver。所有连接直接交给 sl651 核心进程的 Service，不经过 Dispatcher；核心进程再在 sl651 内部选择 Parser。Receiver 的 `transport` 必须与 Protocol 的 `spec.transport` 一致：
 
 ```yaml
 apiVersion: axis.keveon.com/v1alpha1
 kind: Receiver
 metadata:
-  name: nwjc-ingest
+  name: sl651-ingest
 spec:
   port: 9201
   transport: TCP
-  protocolRef: nwjc
+  protocolRef: sl651
 ```
 
 模式 b 的 Receiver。连接交给 Dispatcher 识别：
@@ -391,10 +477,10 @@ metadata:
   name: nwjc-history
 spec:
   type: PostgreSQL
-  # 与 Protocol 的输出 topic 一致。
-  sourceTopic: axis.default.nwjc
+  # 与 nwjc 这个 Parser 的输出 topic 一致。
+  sourceTopic: axis.default.sl651.nwjc
   # PostgreSQL 类型的 Sink 必须填写 publishesTopic。
-  publishesTopic: axis.default.nwjc.persisted
+  publishesTopic: axis.default.sl651.nwjc.persisted
   # 投递失败记录的 topic（字段名 deadLetterTopic）。它与协议死信的 stream 无关。
   # PostgreSQL 类型的 Sink 必须填写这一项。
   delivery:
@@ -423,9 +509,9 @@ Sink 中 PostgreSQL 专用的字段都在 `spec.postgreSQL` 下；`spec.sourceTo
 | `spec.postgreSQL.table` | 与 `statement` 二选一 | 目标表 |
 | `spec.postgreSQL.statement` | 与 `table` 二选一 | 参数化的 SQL 语句 |
 
-凭据 Secret 需要包含 `username`，以及 `password` 或 `password-file` 中的一个。可选的键有 `host`、`port`、`dbname` 和 `sslmode`。在迁移的第 8 步之前，省略 `host` 和 `dbname` 时会按 CNPG 的命名约定回退（`<database>-rw` 和 Database 的名称），所以这一阶段的 PostgreSQL Sink 仍然依赖 CNPG。
+凭据 Secret 需要包含 `username`，以及 `password` 或 `password-file` 中的一个。可选的键有 `host`、`port`、`dbname` 和 `sslmode`。在迁移的第 9 步之前，省略 `host` 和 `dbname` 时会按 CNPG 的命名约定回退（`<database>-rw` 和 Database 的名称），所以这一阶段的 PostgreSQL Sink 仍然依赖 CNPG。
 
-一个读取协议死信的 Sink，把死因记录写入 PostgreSQL。这个示例依赖对通配符 `sourceTopic` 的支持，属于迁移的第 8 步：
+一个读取协议死信的 Sink，把死因记录写入 PostgreSQL。这个示例依赖对通配符 `sourceTopic` 的支持，属于迁移的第 9 步：
 
 ```yaml
 apiVersion: axis.keveon.com/v1alpha1
@@ -449,13 +535,13 @@ spec:
 
 ## 状态条件
 
-迁移后，Operator 为三种资源写入以下状态条件。
+迁移后，Operator 为四种资源写入以下状态条件。
 
 Receiver：
 
 | 条件 | 为 `True` 时 | 为 `False` 时 |
 |---|---|---|
-| `ProtocolResolved` | 没有设置 `protocolRef`（原因 `NotRequired`），或者引用的 Protocol 有效 | 设置了 `protocolRef`，但 Protocol 不存在（`ProtocolNotFound`），或者它的 `RulesValid` 为 `False`（`ProtocolInvalid`） |
+| `ProtocolResolved` | 没有设置 `protocolRef`（原因 `NotRequired`），或者引用的 Protocol 有效 | 设置了 `protocolRef`，但 Protocol 不存在（`ProtocolNotFound`），或者它的 `RulesValid` 或 `HeaderValid` 为 `False`（`ProtocolInvalid`） |
 | `DispatcherAvailable` | 设置了 `protocolRef`（原因 `NotRequired`），此时连接不经过 Dispatcher；否则表示 Operator 看到 Dispatcher 的 Service 有就绪的 endpoint | 没有设置 `protocolRef`，并且 Dispatcher 的 Service 没有就绪的 endpoint |
 | `Ready` | 以上两个条件都是 `True` | 任一条件为 `False` |
 
@@ -464,10 +550,20 @@ Protocol：
 | 条件 | 含义 |
 |---|---|
 | `RulesValid` | 规则可以编译 |
-| `Deployed` | Deployment 和 Service 存在，并且与期望状态一致 |
-| `Ready` | `Deployed` 为 `True`，并且至少有一个副本可用；否则原因是 `ParserNotAvailable` |
+| `HeaderValid` | 帧头声明可以编译：字段不重叠、不超过 `bufferSize` |
+| `Deployed` | 核心进程的 Deployment 和 Service 存在，并且与期望状态一致 |
+| `Ready` | 以上三个条件都是 `True`，并且核心进程至少有一个副本可用；否则原因是 `CoreNotAvailable`。`Ready` 不要求有已注册的 Parser |
 
-模式 a 下，Receiver 指定的 Protocol 规则无效时，Receiver 不会变为 `Ready`。这是因为该模式的连接不经过 Dispatcher，规则无效的问题没有其他途径暴露出来。
+Parser：
+
+| 条件 | 含义 |
+|---|---|
+| `ProtocolResolved` | `protocolRef` 指向的 Protocol 存在且在同一个命名空间；否则原因是 `ProtocolNotFound` |
+| `Deployed` | Deployment 和 Service 存在，并且与期望状态一致 |
+| `Registered` | 至少有一个 Pod 已向所属 Protocol 的核心进程注册。副本数为 0 时原因是 `ScaledToZero` |
+| `Ready` | 以上三个条件都是 `True` |
+
+模式 a 下，Receiver 指定的 Protocol 规则或帧头声明无效时，Receiver 不会变为 `Ready`。这是因为该模式的连接不经过 Dispatcher，问题没有其他途径暴露出来。Parser 没有注册不会让 Receiver 或 Protocol 变为不就绪，它只表现为 `NoParser` 死信。
 
 ## 隔离环境部署
 
@@ -487,18 +583,19 @@ Axis 面向多数节点没有公网的环境：
 | `registry.internal.example.com/axis/operator` | Operator |
 | `registry.internal.example.com/axis/receiver` | Receiver |
 | `registry.internal.example.com/axis/dispatcher` | Dispatcher |
+| `registry.internal.example.com/axis/protocol-core` | Protocol 核心进程，所有 Protocol 共用 |
 | `registry.internal.example.com/nats` | NATS JetStream |
-| 各个 Protocol 的 Parser 镜像 | 在 Protocol 对象中引用 |
+| 各个 Parser 的镜像 | 由协议开发者提供，在 Parser 对象中引用 |
 
 `deploy/nats/jetstream.yaml` 是由 NATS Chart `nats-2.15.3` 生成的 JetStream 清单。清单里的镜像已经指向内部 Registry 占位符，部署前必须替换为实际的内部 Registry。
 
 ## 开发
 
-仓库正处于架构迁移阶段。代码目前实现的仍是旧设计：Pipeline 和 Protocol CRD、只校验引用的 Operator、`internal/ingress` 下尚未接入运行的识别库，以及带有事务性 outbox 的 PostgreSQL Sink。`Receiver`、`Dispatcher` 和 `Sink` CRD 尚未实现，本文档中关于它们的内容都是目标设计。
+仓库正处于架构迁移阶段。代码目前实现的仍是旧设计：Pipeline 和 Protocol CRD、只校验引用的 Operator、`internal/identify` 下尚未接入数据面的识别库，以及带有事务性 outbox 的 PostgreSQL Sink。`Receiver`、`Dispatcher`、`Parser` 和 `Sink` CRD 以及 Protocol 核心进程尚未实现，本文档中关于它们的内容都是目标设计。
 
-现有的识别代码有一个已知缺陷：`requireBinary` 限定所需的字节还没有到达时，规则会被判定为不匹配，而不是待定。因此「识别语义」一节描述的行为目前还不成立。修复它是迁移的第 1 步，修复方法见「识别语义」一节末尾。
+识别缺陷（`requireBinary` 所需字节未到达时被判为不匹配）已经修复，识别代码也已抽取到共享库 `internal/identify`。这两步是迁移的第 1、2 步。之后的步骤见 [AGENTS.md](./AGENTS.md) 第 9 节。
 
-Operator 的权限也随之调整。Dispatcher 的 PodDisruptionBudget 属于安装清单，不由 Operator 创建，所以 Operator 的 RBAC 规则中不再包含 `poddisruptionbudgets`。Operator 保留的权限是：`protocols`、`receivers`、`sinks` 及它们的 `status` 和 `finalizers`，`deployments`，`services`，`events`（创建和更新），读取 `secrets`，`leases`，以及需要时对命名空间的 watch。
+Operator 的权限也随之调整。Dispatcher 的 PodDisruptionBudget 属于安装清单，不由 Operator 创建，所以 Operator 的 RBAC 规则中不再包含 `poddisruptionbudgets`。Operator 保留的权限是：`protocols`、`parsers`、`receivers`、`sinks` 及它们的 `status` 和 `finalizers`，`deployments`，`services`，`events`（创建和更新），读取 `secrets`，`leases`，以及需要时对命名空间的 watch。
 
 ```bash
 gofmt -w .

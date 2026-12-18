@@ -1,0 +1,14 @@
+# hj212 只有一个 Parser。即便如此，Parser 仍然是独立的对象：
+# 它有自己的镜像、部署和输出 topic，与 Protocol 解耦。
+apiVersion: axis.keveon.com/v1alpha1
+kind: Parser
+metadata:
+  name: hj212
+spec:
+  protocolRef: hj212
+  # 只有一个 Parser 时 priority 不起作用。
+  priority: 100
+  # Operator 为本 Parser 生成 Deployment hj212-hj212 和 Service hj212-hj212（端口 9000）。
+  image: registry.internal.example.com/parsers/hj212:1.0.0
+  replicas: 1
+  # outputTopic 留空时为 axis.<namespace>.hj212.hj212。

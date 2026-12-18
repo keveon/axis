@@ -1,0 +1,33 @@
+# 本文件描述目标设计的 Protocol 对象。代码正在迁移，Receiver、Dispatcher、Parser 和 Sink
+# 尚未实现，这个对象目前不能直接部署。
+#
+# hj212 的帧头（##）与 sl651（7E 7E）不同，所以它是另一个 Protocol，不是 sl651 的变体。
+apiVersion: axis.keveon.com/v1alpha1
+kind: Protocol
+metadata:
+  name: hj212
+spec:
+  transport: TCP
+  # 核心进程的镜像，由 Axis 提供，所有 Protocol 通用。
+  # Operator 为本 Protocol 生成 Deployment hj212-core 和 Service hj212（端口 9000）。
+  image: registry.internal.example.com/axis/protocol-core:1.0.0
+  # HJ212 是 ASCII 帧，帧头长度不固定。这里只声明固定以 ## 开头的部分。
+  # 其余字段的解析属于 Parser 的工作。
+  header:
+    - name: startMark
+      offset: 0
+      length: 2
+      encoding: ASCII
+  rules:
+    - kind: Prefix
+      # HJ212 是 ASCII 帧，固定以 ## 开头。
+      value: "##"
+      # priority 是规则级别的字段，数值小的优先。
+      # sl651 的规则也是 100。本协议的帧头（##）与 sl651（7E 7E）不同，
+      # 所以不会与它匹配同一类报文，100 这个取值没有问题。
+      # 同一命名空间内两个不同 Protocol 的规则优先级相同、且可能匹配同一类报文时，
+      # Operator 发出名为 PriorityCollision 的 Warning 事件，它不会拒绝对象。
+      priority: 100
+  bufferSize: 4096
+  matchTimeout: 2s
+  replicas: 1
