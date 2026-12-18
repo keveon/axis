@@ -7,22 +7,35 @@ rules:
 - apiGroups:
   - ""
   resources:
-  - secrets
+  - events
   verbs:
-  - get
+  - create
+  - patch
 - apiGroups:
   - ""
   resources:
-  - services
+  - secrets
   verbs:
   - get
   - list
   - watch
 - apiGroups:
-  - axis.keveon.com
+  - ""
   resources:
-  - pipelines
-  - protocols
+  - serviceaccounts
+  - services
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - apps
+  resources:
+  - deployments
   verbs:
   - create
   - delete
@@ -34,15 +47,30 @@ rules:
 - apiGroups:
   - axis.keveon.com
   resources:
-  - pipelines/finalizers
+  - parsers
+  - protocols
+  - receivers
+  - sinks
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - axis.keveon.com
+  resources:
+  - parsers/finalizers
   - protocols/finalizers
+  - receivers/finalizers
+  - sinks/finalizers
   verbs:
   - update
 - apiGroups:
   - axis.keveon.com
   resources:
-  - pipelines/status
+  - parsers/status
   - protocols/status
+  - receivers/status
+  - sinks/status
   verbs:
   - get
   - patch
@@ -60,22 +88,15 @@ rules:
   - update
   - watch
 - apiGroups:
-  - gateway.networking.k8s.io
+  - rbac.authorization.k8s.io
   resources:
-  - gateways
-  - httproutes
-  - tcproutes
-  - tlsroutes
-  - udproutes
+  - rolebindings
+  - roles
   verbs:
+  - create
+  - delete
   - get
   - list
-  - watch
-- apiGroups:
-  - postgresql.cnpg.io
-  resources:
-  - databases
-  verbs:
-  - get
-  - list
+  - patch
+  - update
   - watch

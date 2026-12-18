@@ -18,7 +18,7 @@
 
 ---
 
-> **当前状态**：本文档描述的是目标设计，不是代码的现状。仓库中的代码正在从旧设计迁移到这套设计：`Receiver`、`Dispatcher`、`Parser` 和 `Sink` CRD 尚未实现，目前也没有可以端到端运行的链路。文中凡与现有代码行为不同的地方，都会说明现状。迁移的步骤见 [AGENTS.md](./AGENTS.md)。
+> **当前状态**：本文档描述的是目标设计，不是代码的现状。迁移的第 1～3 步已完成：`Receiver`、`Protocol`、`Parser`、`Sink` 四个 CRD 和生成工作负载的 Operator 已经在代码里，`Pipeline` 已删除。Receiver、Dispatcher 和 Protocol 核心进程的镜像尚未实现，目前也没有可以端到端运行的链路。文中凡与现有代码行为不同的地方，都会说明现状。迁移的步骤见 [AGENTS.md](./AGENTS.md)。
 
 ## Axis 是什么？
 
@@ -341,6 +341,8 @@ Pipeline 移除后，Operator 的以下启动参数会一并移除：
 | `--sink-outbox-dsn` | 直接给出 outbox 的 DSN | 同上 |
 | `--event-system-url` | Operator 连接 NATS JetStream | Operator 不需要连接 NATS，参数一并移除 |
 
+新增的参数描述 Operator 要部署的内置组件：`--receiver-image`、`--dispatcher-image`、`--sink-image`、`--dispatcher-name`、`--dispatcher-namespace`、`--nats-secret-namespace`、`--nats-secret-name`。完整说明见 [AGENTS.md](./AGENTS.md) 第 9 节。
+
 ## 示例
 
 下面的示例表达目标设计。这些 CRD 还没有实现，示例中的字段是目标字段。
@@ -591,7 +593,7 @@ Axis 面向多数节点没有公网的环境：
 
 ## 开发
 
-仓库正处于架构迁移阶段。代码目前实现的仍是旧设计：Pipeline 和 Protocol CRD、只校验引用的 Operator、`internal/identify` 下尚未接入数据面的识别库，以及带有事务性 outbox 的 PostgreSQL Sink。`Receiver`、`Dispatcher`、`Parser` 和 `Sink` CRD 以及 Protocol 核心进程尚未实现，本文档中关于它们的内容都是目标设计。
+仓库正处于架构迁移阶段，第 1～3 步已完成。代码里现在有四个 CRD（`Receiver`、`Protocol`、`Parser`、`Sink`）、共享识别库 `internal/identify`（含帧头声明的编译和预解析），以及为这些 CRD 生成 Deployment、Service、ServiceAccount 和 Role 的 Operator。Receiver、Dispatcher、Protocol 核心进程的镜像以及由 Sink CRD 启动的 Sink 尚未实现（第 4～9 步），本文档中关于数据面行为的内容都是目标设计。
 
 识别缺陷（`requireBinary` 所需字节未到达时被判为不匹配）已经修复，识别代码也已抽取到共享库 `internal/identify`。这两步是迁移的第 1、2 步。之后的步骤见 [AGENTS.md](./AGENTS.md) 第 9 节。
 

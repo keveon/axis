@@ -2,6 +2,7 @@ package controller
 
 import (
 	"fmt"
+	"reflect"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -46,6 +47,12 @@ func (builder *conditionBuilder) set(
 func (builder *conditionBuilder) setCondition(condition metav1.Condition) {
 	condition.ObservedGeneration = builder.observedGeneration
 	setStatusCondition(&builder.conditions, condition)
+}
+
+// trueCondition reports whether a condition has been set to True.
+func (builder *conditionBuilder) trueCondition(conditionType string) bool {
+	condition := findCondition(builder.conditions, conditionType)
+	return condition != nil && condition.Status == metav1.ConditionTrue
 }
 
 func setStatusCondition(conditions *[]metav1.Condition, condition metav1.Condition) {
@@ -93,4 +100,11 @@ func readyCondition(conditions []metav1.Condition, observedGeneration int64, mes
 		}
 	}
 	return ready
+}
+
+// statusEqual reports whether two status values are identical. It is used to
+// skip status patches that would change nothing and to ignore Deployment
+// updates that only touched metadata.
+func statusEqual[T any](current T, desired T) bool {
+	return reflect.DeepEqual(current, desired)
 }

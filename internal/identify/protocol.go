@@ -19,7 +19,10 @@ import (
 	"github.com/keveon/axis/internal/apis/v1alpha1"
 )
 
-const defaultMatchTimeout = 5 * time.Second
+const (
+	defaultMatchTimeout   = 5 * time.Second
+	defaultDetectorWindow = 64
+)
 
 // ProtocolResult identifies the Protocol and Rule selected by payload
 // inspection.
@@ -298,4 +301,20 @@ func MatchTimeout(protocol *v1alpha1.Protocol) time.Duration {
 		return defaultMatchTimeout
 	}
 	return protocol.Spec.MatchTimeout.Duration
+}
+
+// DetectorTimeout returns how long the core process waits for Detectors.
+func DetectorTimeout(protocol *v1alpha1.Protocol) time.Duration {
+	if protocol == nil || protocol.Spec.Detector.Timeout == nil || protocol.Spec.Detector.Timeout.Duration <= 0 {
+		return 200 * time.Millisecond
+	}
+	return protocol.Spec.Detector.Timeout.Duration
+}
+
+// DetectorMaxFrameBytes returns the raw prefix size handed to Detectors.
+func DetectorMaxFrameBytes(protocol *v1alpha1.Protocol) int {
+	if protocol == nil || protocol.Spec.Detector.MaxFrameBytes == nil || *protocol.Spec.Detector.MaxFrameBytes <= 0 {
+		return defaultDetectorWindow
+	}
+	return int(*protocol.Spec.Detector.MaxFrameBytes)
 }

@@ -3,4 +3,6 @@ kind: Kustomization
 
 resources:
   - axis.keveon.com_protocols.yaml
-  - axis.keveon.com_pipelines.yaml
+  - axis.keveon.com_parsers.yaml
+  - axis.keveon.com_receivers.yaml
+  - axis.keveon.com_sinks.yaml

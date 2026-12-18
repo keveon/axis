@@ -3,58 +3,58 @@ package controller
 import (
 	"context"
 	"fmt"
-	"reflect"
-	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	axisv1alpha1 "github.com/keveon/axis/internal/apis/v1alpha1"
 	"github.com/keveon/axis/internal/identify"
 )
 
-// referenceCheckInterval bounds how long a reference may stay stale between
-// change events, covering referenced kinds the controllers do not watch.
-const referenceCheckInterval = 5 * time.Minute
-
+// Protocol conditions.
 const (
-	ProtocolRulesValidCondition = "RulesValid"
-
-	ProtocolParserResolvedCondition = "ParserResolved"
+	ProtocolRulesValidCondition  = "RulesValid"
+	ProtocolHeaderValidCondition = "HeaderValid"
+	ProtocolDeployedCondition    = "Deployed"
 
 	ProtocolRulesValidReason   = "RulesValid"
 	ProtocolRulesInvalidReason = "RulesInvalid"
 
-	ProtocolParserNotFoundReason = "ParserNotFound"
-	ProtocolParserResolvedReason = "ParserResolved"
+	ProtocolHeaderValidReason   = "HeaderValid"
+	ProtocolHeaderInvalidReason = "HeaderInvalid"
+
+	ProtocolDeployedReason      = "Deployed"
+	ProtocolDeployFailedReason  = "DeployFailed"
+	ProtocolDeploySkippedReason = "DeploySkipped"
+
+	ProtocolCoreNotAvailableReason = "CoreNotAvailable"
 )
 
-// ProtocolReconciler validates Protocol configuration and references, then
-// reports whether the identification configuration is ready for Axis Ingress.
+// ProtocolReconciler validates a Protocol's header and rules and deploys its
+// core process.
 type ProtocolReconciler struct {
 	client.Client
 	Scheme   *runtime.Scheme
 	Recorder record.EventRecorder
+	Options  Options
 }
 
-// +kubebuilder:rbac:groups=axis.keveon.com,resources=protocols,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=axis.keveon.com,resources=protocols,verbs=get;list;watch
 // +kubebuilder:rbac:groups=axis.keveon.com,resources=protocols/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=axis.keveon.com,resources=protocols/finalizers,verbs=update
-// +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch
-// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch;delete
 
-// Reconcile validates and reports Protocol readiness without deploying the
-// parser workload or exposing ports.
+// Reconcile validates the Protocol and keeps its core process Deployment and
+// Service in sync with the spec.
 func (reconciler *ProtocolReconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx).WithValues("protocol", request.NamespacedName)
 	var protocol axisv1alpha1.Protocol
@@ -64,87 +64,132 @@ func (reconciler *ProtocolReconciler) Reconcile(ctx context.Context, request ctr
 
 	status := protocol.DeepCopy().Status
 	status.ObservedGeneration = protocol.Generation
+	status.ServiceName = protocol.Name
 	builder := newConditionBuilder(protocol.Generation, status.Conditions)
 
+	rulesValid := true
 	if _, err := identify.CompileProtocolRules(&protocol); err != nil {
+		rulesValid = false
 		builder.set(ProtocolRulesValidCondition, metav1.ConditionFalse, ProtocolRulesInvalidReason, "%s", err.Error())
-		builder.setCondition(readyCondition(builder.conditions, protocol.Generation, "protocol rules are invalid"))
-		status.Conditions = builder.conditions
 		reconciler.Recorder.Eventf(&protocol, corev1.EventTypeWarning, ProtocolRulesInvalidReason, "%s", err.Error())
-		if err := reconciler.patchStatus(ctx, &protocol, status); err != nil {
-			return ctrl.Result{}, fmt.Errorf("patch Protocol status: %w", err)
-		}
-		return ctrl.Result{RequeueAfter: referenceCheckInterval}, nil
-	}
-	builder.set(ProtocolRulesValidCondition, metav1.ConditionTrue, ProtocolRulesValidReason, "all identification rules compiled")
-
-	parser := &corev1.Service{}
-	parserRef := protocol.Spec.Parser
-	parserNamespace := referenceNamespace(protocol.Namespace, parserRef.Namespace)
-	err := reconciler.Get(ctx, client.ObjectKey{
-		Namespace: parserNamespace,
-		Name:      parserRef.Name,
-	}, parser)
-	switch {
-	case err == nil:
-		if parserRef.Port < 1 || parserRef.Port > 65535 {
-			builder.set(ProtocolParserResolvedCondition, metav1.ConditionFalse, ProtocolParserNotFoundReason,
-				"parser Service %s/%s port %d is outside the valid range", parserNamespace, parserRef.Name, parserRef.Port)
-		} else {
-			builder.set(ProtocolParserResolvedCondition, metav1.ConditionTrue, ProtocolParserResolvedReason,
-				"parser Service %s/%s port %d resolved", parserNamespace, parserRef.Name, parserRef.Port)
-		}
-	case apierrors.IsNotFound(err):
-		builder.set(ProtocolParserResolvedCondition, metav1.ConditionFalse, ProtocolParserNotFoundReason,
-			"parser Service %s/%s not found", parserNamespace, parserRef.Name)
-	default:
-		return ctrl.Result{}, fmt.Errorf("get parser Service %s/%s: %w", parserNamespace, parserRef.Name, err)
+	} else {
+		builder.set(ProtocolRulesValidCondition, metav1.ConditionTrue, ProtocolRulesValidReason, "all identification rules compiled")
 	}
 
-	ready := readyCondition(builder.conditions, protocol.Generation, "protocol configuration is ready")
-	builder.setCondition(ready)
-	status.Conditions = builder.conditions
-	if err := reconciler.patchStatus(ctx, &protocol, status); err != nil {
-		return ctrl.Result{}, fmt.Errorf("patch Protocol status: %w", err)
+	headerValid := true
+	if _, err := identify.CompileHeader(&protocol); err != nil {
+		headerValid = false
+		builder.set(ProtocolHeaderValidCondition, metav1.ConditionFalse, ProtocolHeaderInvalidReason, "%s", err.Error())
+		reconciler.Recorder.Eventf(&protocol, corev1.EventTypeWarning, ProtocolHeaderInvalidReason, "%s", err.Error())
+	} else {
+		builder.set(ProtocolHeaderValidCondition, metav1.ConditionTrue, ProtocolHeaderValidReason, "frame header declaration compiled")
+	}
+
+	if !rulesValid || !headerValid {
+		if err := reconciler.deleteCore(ctx, &protocol); err != nil {
+			return ctrl.Result{}, err
+		}
+		builder.set(ProtocolDeployedCondition, metav1.ConditionFalse, ProtocolDeploySkippedReason,
+			"core process is not deployed while the Protocol is invalid")
+		builder.setCondition(readyCondition(builder.conditions, protocol.Generation, "protocol configuration is invalid"))
+		return reconciler.finish(ctx, &protocol, status, builder, nil)
+	}
+
+	if err := reconciler.deployCore(ctx, &protocol); err != nil {
+		logger.Error(err, "deploy core process")
+		builder.set(ProtocolDeployedCondition, metav1.ConditionFalse, ProtocolDeployFailedReason, "%s", err.Error())
+		reconciler.Recorder.Eventf(&protocol, corev1.EventTypeWarning, ProtocolDeployFailedReason, "%s", err.Error())
+		builder.setCondition(metav1.Condition{
+			Type:               ConditionReady,
+			Status:             metav1.ConditionFalse,
+			Reason:             ProtocolDeployFailedReason,
+			Message:            err.Error(),
+			ObservedGeneration: protocol.Generation,
+		})
+		return reconciler.finish(ctx, &protocol, status, builder, err)
+	}
+	builder.set(ProtocolDeployedCondition, metav1.ConditionTrue, ProtocolDeployedReason,
+		"core process Deployment and Service are up to date")
+
+	if coreAvailable(ctx, reconciler, &protocol) {
+		builder.setCondition(readyCondition(builder.conditions, protocol.Generation, "core process is available"))
+	} else {
+		builder.setCondition(metav1.Condition{
+			Type:               ConditionReady,
+			Status:             metav1.ConditionFalse,
+			Reason:             ProtocolCoreNotAvailableReason,
+			Message:            "core process Deployment has no available replicas",
+			ObservedGeneration: protocol.Generation,
+		})
 	}
 	logger.Info("reconciled Protocol")
-	return ctrl.Result{RequeueAfter: referenceCheckInterval}, nil
+	return reconciler.finish(ctx, &protocol, status, builder, nil)
 }
 
-// SetupWithManager registers the Protocol controller with manager.
-func (reconciler *ProtocolReconciler) SetupWithManager(manager ctrl.Manager) error {
-	if reconciler.Recorder == nil {
-		reconciler.Recorder = manager.GetEventRecorderFor("protocol-controller")
-	}
-	return ctrl.NewControllerManagedBy(manager).
-		Named("protocol-controller").
-		For(&axisv1alpha1.Protocol{}, builder.WithPredicates(generationChangedPredicate())).
-		Watches(
-			&corev1.Service{},
-			handler.EnqueueRequestsFromMapFunc(reconciler.protocolsReferencingService),
-			builder.WithPredicates(generationChangedPredicate()),
-		).
-		Complete(reconciler)
-}
-
-// protocolsReferencingService maps a Service event to the Protocols in the
-// same namespace whose parser reference points at that Service.
-func (reconciler *ProtocolReconciler) protocolsReferencingService(
+// finish stores the conditions and returns the result, preferring a status
+// patch error over the reconcile error when both fail.
+func (reconciler *ProtocolReconciler) finish(
 	ctx context.Context,
-	service client.Object,
-) []reconcile.Request {
-	var protocols axisv1alpha1.ProtocolList
-	if err := reconciler.List(ctx, &protocols, client.InNamespace(service.GetNamespace())); err != nil {
-		return nil
+	protocol *axisv1alpha1.Protocol,
+	status axisv1alpha1.ProtocolStatus,
+	builder *conditionBuilder,
+	reconcileErr error,
+) (ctrl.Result, error) {
+	status.Conditions = builder.conditions
+	if err := reconciler.patchStatus(ctx, protocol, status); err != nil {
+		if reconcileErr != nil {
+			return ctrl.Result{}, fmt.Errorf("patch Protocol status: %v (reconcile error: %w)", err, reconcileErr)
+		}
+		return ctrl.Result{}, fmt.Errorf("patch Protocol status: %w", err)
 	}
-	var requests []reconcile.Request
-	for _, protocol := range protocols.Items {
-		parser := protocol.Spec.Parser
-		if parser.Name == service.GetName() && referenceNamespace(protocol.Namespace, parser.Namespace) == service.GetNamespace() {
-			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&protocol)})
+	return ctrl.Result{}, reconcileErr
+}
+
+// coreAvailable reports whether the core process Deployment has at least one
+// available replica.
+func coreAvailable(ctx context.Context, reconciler *ProtocolReconciler, protocol *axisv1alpha1.Protocol) bool {
+	var deployment appsv1.Deployment
+	key := client.ObjectKey{Namespace: protocol.Namespace, Name: protocolCoreDeploymentName(protocol.Name)}
+	if err := reconciler.Get(ctx, key, &deployment); err != nil {
+		return false
+	}
+	return deployment.Status.AvailableReplicas > 0
+}
+
+func (reconciler *ProtocolReconciler) deployCore(ctx context.Context, protocol *axisv1alpha1.Protocol) error {
+	service := protocolCoreService(protocol)
+	if err := setControllerOwner(protocol, service, reconciler.Scheme); err != nil {
+		return fmt.Errorf("set Service owner: %w", err)
+	}
+	if err := apply(ctx, reconciler.Client, service); err != nil {
+		return fmt.Errorf("apply Service: %w", err)
+	}
+
+	deployment := protocolCoreDeployment(protocol, reconciler.Options)
+	if err := setControllerOwner(protocol, deployment, reconciler.Scheme); err != nil {
+		return fmt.Errorf("set Deployment owner: %w", err)
+	}
+	if err := apply(ctx, reconciler.Client, deployment); err != nil {
+		return fmt.Errorf("apply Deployment: %w", err)
+	}
+	return nil
+}
+
+func (reconciler *ProtocolReconciler) deleteCore(ctx context.Context, protocol *axisv1alpha1.Protocol) error {
+	objects := []client.Object{
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+			Namespace: protocol.Namespace, Name: protocolCoreDeploymentName(protocol.Name),
+		}},
+		&corev1.Service{ObjectMeta: metav1.ObjectMeta{
+			Namespace: protocol.Namespace, Name: protocol.Name,
+		}},
+	}
+	for _, object := range objects {
+		if err := reconciler.Delete(ctx, object); client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("delete %s %s: %w", object.GetObjectKind().GroupVersionKind().Kind, object.GetName(), err)
 		}
 	}
-	return requests
+	return nil
 }
 
 func (reconciler *ProtocolReconciler) patchStatus(
@@ -160,17 +205,49 @@ func (reconciler *ProtocolReconciler) patchStatus(
 	return reconciler.Status().Patch(ctx, desired, client.MergeFrom(protocol))
 }
 
-func referenceNamespace(parent string, namespace *string) string {
-	if namespace == nil {
-		return parent
+// SetupWithManager registers the Protocol controller with manager.
+func (reconciler *ProtocolReconciler) SetupWithManager(manager ctrl.Manager) error {
+	if reconciler.Recorder == nil {
+		reconciler.Recorder = manager.GetEventRecorderFor("protocol-controller")
 	}
-	return *namespace
-}
-
-func statusEqual[T any](current T, desired T) bool {
-	return reflect.DeepEqual(current, desired)
+	return ctrl.NewControllerManagedBy(manager).
+		Named("protocol-controller").
+		For(&axisv1alpha1.Protocol{}, builder.WithPredicates(generationChangedPredicate())).
+		Watches(
+			&appsv1.Deployment{},
+			handler.EnqueueRequestForOwner(
+				manager.GetScheme(),
+				manager.GetClient().RESTMapper(),
+				&axisv1alpha1.Protocol{},
+			),
+			builder.WithPredicates(deploymentStatusChangedPredicate()),
+		).
+		Complete(reconciler)
 }
 
 func generationChangedPredicate() predicate.Predicate {
 	return predicate.GenerationChangedPredicate{}
+}
+
+// deploymentStatusChangedPredicate enqueues the owner only when a Deployment's
+// status changes. Without it, the Deployment apply itself would re-trigger the
+// Protocol reconcile in a loop.
+func deploymentStatusChangedPredicate() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc: func(event event.CreateEvent) bool { return true },
+		UpdateFunc: func(event event.UpdateEvent) bool {
+			return event.ObjectNew != nil && statusChanged(event.ObjectOld, event.ObjectNew)
+		},
+		DeleteFunc:  func(event event.DeleteEvent) bool { return true },
+		GenericFunc: func(event event.GenericEvent) bool { return false },
+	}
+}
+
+func statusChanged(oldObject client.Object, newObject client.Object) bool {
+	oldDeployment, oldOk := oldObject.(*appsv1.Deployment)
+	newDeployment, newOk := newObject.(*appsv1.Deployment)
+	if !oldOk || !newOk {
+		return true
+	}
+	return !statusEqual(oldDeployment.Status, newDeployment.Status)
 }

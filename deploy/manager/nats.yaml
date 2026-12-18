@@ -1,6 +1,0 @@
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: event-system
-data:
-  url: nats://axis-nats.axis-system.svc.cluster.local:4222

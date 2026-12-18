@@ -6,13 +6,13 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	axisv1alpha1 "github.com/keveon/axis/internal/apis/v1alpha1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func TestProtocolReconciler(t *testing.T) {
@@ -29,160 +29,126 @@ func TestProtocolReconciler(t *testing.T) {
 			t.Fatalf("stop envtest: %v", err)
 		}
 	})
-	testClient, protocolReconciler, _ := newTestClient(t, testEnv.Config)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	reconcilers := newTestReconcilers(t, testEnv.Config)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	createNamespace(t, ctx, reconcilers.client, "axis-test")
 
-	createNamespace(t, ctx, testClient, "axis-test")
-	if err := testClient.Create(ctx, &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: "parser", Namespace: "axis-test"},
-		Spec: corev1.ServiceSpec{
-			Ports: []corev1.ServicePort{{Port: 9000}},
-		},
-	}); err != nil {
-		t.Fatalf("create parser Service: %v", err)
-	}
-
-	request := types.NamespacedName{Namespace: "axis-test", Name: "success"}
-	if err := testClient.Create(ctx, &axisv1alpha1.Protocol{
-		ObjectMeta: metav1.ObjectMeta{Name: request.Name, Namespace: request.Namespace},
-		Spec: axisv1alpha1.ProtocolSpec{
-			Rules: []axisv1alpha1.ProtocolRule{
-				{Kind: axisv1alpha1.ProtocolMatchPrefix, Value: "##"},
-			},
-			Parser: axisv1alpha1.ParserReference{Name: "parser", Port: 9000},
-		},
-	}); err != nil {
-		t.Fatalf("create success Protocol: %v", err)
-	}
-	result, err := protocolReconciler.Reconcile(ctx, ctrl.Request{NamespacedName: request})
-	if err != nil {
-		t.Fatalf("reconcile success Protocol: %v", err)
-	}
-	if result.Requeue {
-		t.Fatal("success Protocol unexpectedly requested requeue")
-	}
-	if result.RequeueAfter != referenceCheckInterval {
-		t.Fatalf("RequeueAfter = %s, want %s", result.RequeueAfter, referenceCheckInterval)
-	}
-	assertProtocolConditions(t, ctx, testClient, request, map[string]metav1.ConditionStatus{
-		ProtocolRulesValidCondition:     metav1.ConditionTrue,
-		ProtocolParserResolvedCondition: metav1.ConditionTrue,
-	})
-
-	request = types.NamespacedName{Namespace: "axis-test", Name: "invalid"}
-	if err := testClient.Create(ctx, &axisv1alpha1.Protocol{
-		ObjectMeta: metav1.ObjectMeta{Name: request.Name, Namespace: request.Namespace},
-		Spec: axisv1alpha1.ProtocolSpec{
-			Rules: []axisv1alpha1.ProtocolRule{
-				{Kind: axisv1alpha1.ProtocolMatchPrefix, Value: "not-base64!", Encoding: axisv1alpha1.PayloadEncodingBase64},
-			},
-			Parser: axisv1alpha1.ParserReference{Name: "parser", Port: 9000},
-		},
-	}); err != nil {
-		t.Fatalf("create invalid Protocol: %v", err)
-	}
-	reconcileProtocol(t, ctx, protocolReconciler, request)
-	assertProtocolConditions(t, ctx, testClient, request, map[string]metav1.ConditionStatus{
-		ProtocolRulesValidCondition: metav1.ConditionFalse,
-	})
-	assertReady(t, ctx, testClient, request, metav1.ConditionFalse, ProtocolRulesInvalidReason)
-
-	request = types.NamespacedName{Namespace: "axis-test", Name: "missing-parser"}
-	if err := testClient.Create(ctx, &axisv1alpha1.Protocol{
-		ObjectMeta: metav1.ObjectMeta{Name: request.Name, Namespace: request.Namespace},
-		Spec: axisv1alpha1.ProtocolSpec{
-			Rules:  []axisv1alpha1.ProtocolRule{{Kind: axisv1alpha1.ProtocolMatchPrefix, Value: "##"}},
-			Parser: axisv1alpha1.ParserReference{Name: "missing", Port: 9000},
-		},
-	}); err != nil {
-		t.Fatalf("create missing-parser Protocol: %v", err)
-	}
-	reconcileProtocol(t, ctx, protocolReconciler, request)
-	assertProtocolConditions(t, ctx, testClient, request, map[string]metav1.ConditionStatus{
-		ProtocolRulesValidCondition: metav1.ConditionTrue,
-	})
-	assertReady(t, ctx, testClient, request, metav1.ConditionFalse, ProtocolParserNotFoundReason)
-
-	var before axisv1alpha1.Protocol
-	if err := testClient.Get(ctx, types.NamespacedName{Namespace: "axis-test", Name: "success"}, &before); err != nil {
-		t.Fatalf("get success Protocol: %v", err)
-	}
-	if err := testClient.Delete(ctx, &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: "parser", Namespace: "axis-test"},
-	}); err != nil {
-		t.Fatalf("delete parser Service: %v", err)
-	}
-	reconcileProtocol(t, ctx, protocolReconciler, types.NamespacedName{Namespace: "axis-test", Name: "success"})
-	assertProtocolConditions(t, ctx, testClient, types.NamespacedName{Namespace: "axis-test", Name: "success"}, map[string]metav1.ConditionStatus{
-		ProtocolParserResolvedCondition: metav1.ConditionFalse,
-	})
-	assertReady(t, ctx, testClient, types.NamespacedName{Namespace: "axis-test", Name: "success"}, metav1.ConditionFalse, ProtocolParserNotFoundReason)
-
-	var after axisv1alpha1.Protocol
-	if err := testClient.Get(ctx, types.NamespacedName{Namespace: "axis-test", Name: "success"}, &after); err != nil {
-		t.Fatalf("get success Protocol after deletion: %v", err)
-	}
-	for _, conditionType := range []string{ProtocolRulesValidCondition} {
-		beforeCondition := findCondition(before.Status.Conditions, conditionType)
-		afterCondition := findCondition(after.Status.Conditions, conditionType)
-		if beforeCondition == nil || afterCondition == nil {
-			t.Fatalf("condition %s missing", conditionType)
+	t.Run("deploys the core process and reports Ready", func(t *testing.T) {
+		protocol := sl651Protocol("axis-test", "sl651")
+		if err := reconcilers.client.Create(ctx, protocol); err != nil {
+			t.Fatalf("create Protocol: %v", err)
 		}
-		if !beforeCondition.LastTransitionTime.Equal(&afterCondition.LastTransitionTime) {
-			t.Fatalf("condition %s LastTransitionTime changed from %s to %s without a status change",
-				conditionType, beforeCondition.LastTransitionTime, afterCondition.LastTransitionTime)
+		key := types.NamespacedName{Namespace: "axis-test", Name: "sl651"}
+		reconcileOnce(t, ctx, reconcilers.protocol, key)
+
+		var deployment appsv1.Deployment
+		if err := reconcilers.client.Get(ctx, types.NamespacedName{Namespace: "axis-test", Name: "sl651-core"}, &deployment); err != nil {
+			t.Fatalf("get core Deployment: %v", err)
 		}
-	}
+		if *deployment.Spec.Replicas != 1 {
+			t.Errorf("Replicas = %d, want 1", *deployment.Spec.Replicas)
+		}
+		if deployment.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
+			t.Errorf("Strategy = %s, want Recreate", deployment.Spec.Strategy.Type)
+		}
+		if len(deployment.Spec.Template.Spec.Containers) != 1 || deployment.Spec.Template.Spec.Containers[0].Image != protocol.Spec.Image {
+			t.Errorf("core container image = %v, want %s", deployment.Spec.Template.Spec.Containers, protocol.Spec.Image)
+		}
+		if !isOwnedBy(t, &deployment, protocol) {
+			t.Error("core Deployment is not owned by the Protocol")
+		}
+
+		var service corev1.Service
+		if err := reconcilers.client.Get(ctx, key, &service); err != nil {
+			t.Fatalf("get core Service: %v", err)
+		}
+		if len(service.Spec.Ports) != 1 || service.Spec.Ports[0].Port != ProtocolCorePort || service.Spec.Ports[0].TargetPort.String() != CorePortName {
+			t.Errorf("Service ports = %v, want port %d targetPort %s", service.Spec.Ports, ProtocolCorePort, CorePortName)
+		}
+
+		var after axisv1alpha1.Protocol
+		if err := reconcilers.client.Get(ctx, key, &after); err != nil {
+			t.Fatalf("get Protocol: %v", err)
+		}
+		if after.Status.ObservedGeneration != after.Generation {
+			t.Fatalf("observedGeneration = %d, want %d", after.Status.ObservedGeneration, after.Generation)
+		}
+		assertConditions(t, ctx, reconcilers.client, after.Status.Conditions, after.Generation, map[string]metav1.ConditionStatus{
+			ProtocolRulesValidCondition:  metav1.ConditionTrue,
+			ProtocolHeaderValidCondition: metav1.ConditionTrue,
+			ProtocolDeployedCondition:    metav1.ConditionTrue,
+		})
+		// envtest has no kubelet, so no replica ever becomes available.
+		assertReady(t, after.Status.Conditions, metav1.ConditionFalse, ProtocolCoreNotAvailableReason)
+	})
+
+	t.Run("rejects an overlapping header and removes the workload", func(t *testing.T) {
+		protocol := sl651Protocol("axis-test", "broken")
+		protocol.Spec.Header = append(protocol.Spec.Header,
+			axisv1alpha1.HeaderField{Name: "password", Offset: 5, Length: 2},
+		)
+		if err := reconcilers.client.Create(ctx, protocol); err != nil {
+			t.Fatalf("create Protocol: %v", err)
+		}
+		key := types.NamespacedName{Namespace: "axis-test", Name: "broken"}
+		reconcileOnce(t, ctx, reconcilers.protocol, key)
+
+		var after axisv1alpha1.Protocol
+		if err := reconcilers.client.Get(ctx, key, &after); err != nil {
+			t.Fatalf("get Protocol: %v", err)
+		}
+		assertConditions(t, ctx, reconcilers.client, after.Status.Conditions, after.Generation, map[string]metav1.ConditionStatus{
+			ProtocolRulesValidCondition:  metav1.ConditionTrue,
+			ProtocolHeaderValidCondition: metav1.ConditionFalse,
+			ProtocolDeployedCondition:    metav1.ConditionFalse,
+		})
+		assertReady(t, after.Status.Conditions, metav1.ConditionFalse, ProtocolHeaderInvalidReason)
+
+		var deployment appsv1.Deployment
+		err := reconcilers.client.Get(ctx, types.NamespacedName{Namespace: "axis-test", Name: "broken-core"}, &deployment)
+		if err == nil {
+			t.Fatal("core Deployment exists for an invalid Protocol")
+		}
+	})
+
+	t.Run("reconcile is idempotent", func(t *testing.T) {
+		key := types.NamespacedName{Namespace: "axis-test", Name: "sl651"}
+		var before axisv1alpha1.Protocol
+		if err := reconcilers.client.Get(ctx, key, &before); err != nil {
+			t.Fatalf("get Protocol: %v", err)
+		}
+		reconcileOnce(t, ctx, reconcilers.protocol, key)
+		var after axisv1alpha1.Protocol
+		if err := reconcilers.client.Get(ctx, key, &after); err != nil {
+			t.Fatalf("get Protocol: %v", err)
+		}
+		for _, conditionType := range []string{ProtocolRulesValidCondition, ProtocolHeaderValidCondition, ProtocolDeployedCondition} {
+			beforeCondition := findCondition(before.Status.Conditions, conditionType)
+			afterCondition := findCondition(after.Status.Conditions, conditionType)
+			if beforeCondition == nil || afterCondition == nil {
+				t.Fatalf("condition %s missing", conditionType)
+			}
+			if !beforeCondition.LastTransitionTime.Equal(&afterCondition.LastTransitionTime) {
+				t.Fatalf("condition %s LastTransitionTime changed without a status change", conditionType)
+			}
+		}
+	})
 }
 
-func assertProtocolConditions(
-	t *testing.T,
-	ctx context.Context,
-	testClient client.Client,
-	request types.NamespacedName,
-	expected map[string]metav1.ConditionStatus,
-) {
+// isOwnedBy reports whether object has owner as its controller. The owner
+// Kind is taken from the Scheme because typed client objects do not carry
+// TypeMeta after a Create or Get.
+func isOwnedBy(t *testing.T, object metav1.Object, owner client.Object) bool {
 	t.Helper()
-	var protocol axisv1alpha1.Protocol
-	if err := testClient.Get(ctx, request, &protocol); err != nil {
-		t.Fatalf("get Protocol %s: %v", request, err)
+	gvks, _, err := testScheme(t).ObjectKinds(owner)
+	if err != nil || len(gvks) == 0 {
+		t.Fatalf("resolve GVK of %T: %v", owner, err)
 	}
-	if protocol.Status.ObservedGeneration != protocol.Generation {
-		t.Fatalf("observedGeneration = %d, want %d", protocol.Status.ObservedGeneration, protocol.Generation)
-	}
-	for conditionType, status := range expected {
-		condition := findCondition(protocol.Status.Conditions, conditionType)
-		if condition == nil {
-			t.Fatalf("condition %s missing; conditions %#v", conditionType, protocol.Status.Conditions)
-		}
-		if condition.Status != status {
-			t.Fatalf("condition %s = %s, want %s (message %q)", conditionType, condition.Status, status, condition.Message)
-		}
-		if condition.ObservedGeneration != protocol.Generation {
-			t.Fatalf("condition %s observedGeneration = %d, want %d", conditionType, condition.ObservedGeneration, protocol.Generation)
+	for _, reference := range object.GetOwnerReferences() {
+		if reference.Kind == gvks[0].Kind && reference.Name == owner.GetName() && reference.Controller != nil && *reference.Controller {
+			return true
 		}
 	}
-}
-
-func assertReady(
-	t *testing.T,
-	ctx context.Context,
-	testClient client.Client,
-	request types.NamespacedName,
-	status metav1.ConditionStatus,
-	reason string,
-) {
-	t.Helper()
-	var protocol axisv1alpha1.Protocol
-	if err := testClient.Get(ctx, request, &protocol); err != nil {
-		t.Fatalf("get Protocol %s: %v", request, err)
-	}
-	condition := findCondition(protocol.Status.Conditions, ConditionReady)
-	if condition == nil {
-		t.Fatalf("Ready condition missing; conditions %#v", protocol.Status.Conditions)
-	}
-	if condition.Status != status || condition.Reason != reason {
-		t.Fatalf("Ready = %s/%s, want %s/%s", condition.Status, condition.Reason, status, reason)
-	}
+	return false
 }

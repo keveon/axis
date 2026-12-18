@@ -14,15 +14,15 @@ func protocol(namespace string, name string, value string, priority int32, buffe
 	return v1alpha1.Protocol{
 		ObjectMeta: metav1Object(namespace, name),
 		Spec: v1alpha1.ProtocolSpec{
+			Header: []v1alpha1.HeaderField{
+				{Name: "startMark", Offset: 0, Length: 2, Encoding: v1alpha1.HeaderFieldEncodingHex},
+			},
 			Rules: []v1alpha1.ProtocolRule{
 				{Kind: v1alpha1.ProtocolMatchPrefix, Value: value, Priority: &priority},
 			},
 			BufferSize:   &bufferSize,
 			MatchTimeout: timeout,
-			Parser: v1alpha1.ParserReference{
-				Name: name + "-parser",
-				Port: 9000,
-			},
+			Image:        "registry.internal.example.com/axis/protocol-core:1.0.0",
 		},
 	}
 }

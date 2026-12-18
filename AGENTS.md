@@ -2,7 +2,7 @@
 
 Axis 是部署在 K3s 上的声明式 IoT 数据平台，以 Kubernetes Operator 的形式运行。设备通过 TCP 或 UDP 发送报文。Axis 接受连接，判断每个连接使用哪种协议，交给对应的解析器，再把解析结果写入数据库或转发到其他目标。
 
-**本文档描述的是目标设计，代码正在按第 9 节的顺序迁移。** 当前代码实现的仍是旧设计（`Pipeline` 和 `Protocol` CRD、只校验引用的 Operator、尚未接入数据面的识别库、事件层和带事务性 outbox 的 PostgreSQL sink），还没有任何链路能端到端运行。`Receiver`、`Dispatcher`、`Parser` 和 `Sink` CRD 目前只存在于文档中，代码里尚未实现。本文中凡涉及这四个对象的描述，都是迁移完成后要达到的状态，不是现状。
+**本文档描述的是目标设计，代码正在按第 9 节的顺序迁移，第 1～3 步已完成。** 当前代码的状态：`internal/apis/v1alpha1` 已经是 `Receiver`、`Protocol`、`Parser`、`Sink` 四个类型，`Pipeline` 已删除；`internal/identify` 是共享识别库，含帧头声明的编译和预解析；Operator 为 Protocol 生成核心进程的 Deployment 和 Service，为 Parser、Receiver 生成 Deployment 和 Service，为 Sink 生成 Deployment、ServiceAccount 和 Role。**还没有任何链路能端到端运行**：Receiver、Dispatcher 和核心进程的镜像尚未实现（第 4～8 步），Operator 生成的 Deployment 引用这些镜像时会停在 `ImagePullBackOff`。本文中凡涉及数据面行为的描述，都是迁移完成后要达到的状态，不是现状。
 
 ---
 
@@ -568,9 +568,9 @@ axis/
 │   ├── receiver/           # [规划] Receiver 入口
 │   └── dispatcher/         # [规划] Dispatcher 入口
 ├── internal/
-│   ├── apis/               # [已有，待改] 当前是 Protocol / Pipeline 类型，目标为 Receiver / Protocol / Parser / Sink
-│   ├── controller/         # [已有，待改] 当前只校验引用，目标为生成并管理 Deployment 和 Service
-│   ├── identify/           # [已有] 共享识别库，Operator 校验和 Dispatcher 匹配共用
+│   ├── apis/               # [已有] Receiver / Protocol / Parser / Sink 类型
+│   ├── controller/         # [已有] 校验 CR 并生成 Deployment、Service、ServiceAccount、Role
+│   ├── identify/           # [已有] 共享识别库：规则和帧头声明的编译，Operator 校验和 Dispatcher/核心进程共用
 │   ├── protocolcore/       # [规划] 核心进程：帧头预解析、Parser 注册表、Detector 询问、连接移交和 NoParser 死信
 │   ├── receiver/           # [规划] Receiver 转发逻辑
 │   ├── dispatcher/         # [规划] 路由表、热加载、连接移交和死信写入
@@ -580,7 +580,7 @@ axis/
 ├── sdk/                    # [已有] 独立 Go module，协议组件开发者使用
 ├── api/                    # [已有] CRD manifests、OpenAPI、协议组件接口定义
 ├── deploy/                 # [已有] Kustomize / Flux 安装材料
-├── examples/               # [已有，待改] 当前是 Protocol 和 Pipeline 示例，目标为 Receiver / Protocol / Parser / Sink
+├── examples/               # [已有] Receiver / Protocol / Parser / Sink 示例
 ├── docs/                   # [规划] 架构和运维文档
 ├── go.mod
 └── README.md
@@ -702,13 +702,13 @@ go build -o bin/axis ./cmd/axis
 
 每一步完成并通过测试后，再开始下一步。
 
-第 1 步和第 2 步已完成（PR #14、PR #15）。
+第 1～3 步已完成（PR #14、PR #15 和本 PR）。
 
 | 步骤 | 内容 |
 |---|---|
 | 1 | 修复识别缺陷并添加回归测试。**已完成**（PR #14）。 |
 | 2 | 把识别代码抽取为共享库 `internal/identify`。**已完成**（PR #15）。 |
-| 3 | 把 CRD 改为 Receiver、Protocol、Parser 和 Sink，移除 Pipeline；Operator 为 Protocol 生成核心进程、为 Parser 生成 Deployment 和 Service。共享识别库加上帧头声明的编译和预解析。 |
+| 3 | 把 CRD 改为 Receiver、Protocol、Parser 和 Sink，移除 Pipeline；Operator 为 Protocol 生成核心进程、为 Parser 生成 Deployment 和 Service。共享识别库加上帧头声明的编译和预解析。**已完成**。 |
 | 4 | 实现 Dispatcher 的路由表和热加载。 |
 | 5 | 实现核心进程：Parser 注册、Detector 询问、按 priority 选择、连接移交。 |
 | 6 | 实现死信写入：Dispatcher 和核心进程各自接入。 |
@@ -733,10 +733,20 @@ outbox relay 运行在每个 Sink 自己的进程内（每个 Sink 一个 relay�
 - `--sink-outbox-dsn`
 - `--event-system-url`：只有在 Operator 需要 NATS 时才保留。迁移后 Operator 不需要 NATS，所以一并删除。
 
+取而代之的是下面这些参数，它们描述 Operator 要部署的 Axis 内置组件：
+
+| 参数 | 默认值 | 含义 |
+|---|---|---|
+| `--receiver-image` | `registry.internal.example.com/axis/receiver:alpha` | Receiver 的镜像 |
+| `--dispatcher-image` | `registry.internal.example.com/axis/dispatcher:alpha` | Dispatcher 的镜像（供安装清单引用，Receiver 的 Deployment 不直接使用它） |
+| `--sink-image` | `registry.internal.example.com/axis/sink:alpha` | Sink 的镜像 |
+| `--dispatcher-name` / `--dispatcher-namespace` | `axis-dispatcher` / `axis-system` | Dispatcher 的 Service。未指定 `protocolRef` 的 Receiver 转发到这里 |
+| `--nats-secret-namespace` / `--nats-secret-name` | `axis-system` / `axis-nats` | 保存 NATS 连接配置的 Secret，键为 `url`、`user`、`password`。Operator 只检查它存在，不读取内容 |
+
 Operator 的 RBAC 规则同步调整：
 
 - 删除 `poddisruptionbudgets`。Dispatcher 的 PodDisruptionBudget 属于安装清单（第 3.2 节），不由 Operator 管理。
-- 保留：`protocols`、`parsers`、`receivers`、`sinks` 及其 `status` 和 `finalizers`；`deployments`、`services`、`events`（`create` 和 `patch`）、`secrets`（`get`）、`leases`，以及需要时对命名空间的 watch。
+- 保留并扩展：`protocols`、`parsers`、`receivers`、`sinks` 及其 `status` 和 `finalizers`；`deployments`、`services`、`serviceaccounts`、`roles`、`rolebindings` 的完整生命周期；`secrets`（`get`、`list`、`watch`，用于校验 Sink 引用的 Secret 和 NATS Secret）；`events`（`create` 和 `patch`）；`leases`。Gateway API 和 CNPG 的权限随 Pipeline 一起删除。RBAC 清单由 `controller-gen rbac` 从 `internal/controller` 的标记生成。
 
 ---
 

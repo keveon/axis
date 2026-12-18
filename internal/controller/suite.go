@@ -1,43 +1,44 @@
 package controller
 
 import (
-	"sigs.k8s.io/controller-runtime/pkg/metrics"
-
-	"github.com/keveon/axis/internal/event"
-	"github.com/keveon/axis/internal/sink"
 	ctrl "sigs.k8s.io/controller-runtime"
 )
 
 // SetupWithManager registers all Axis domain controllers with manager.
-func SetupWithManager(manager ctrl.Manager) error {
-	if err := (&ProtocolReconciler{
-		Client: manager.GetClient(),
-		Scheme: manager.GetScheme(),
-	}).SetupWithManager(manager); err != nil {
-		return err
+func SetupWithManager(manager ctrl.Manager, options Options) error {
+	recorder := manager.GetEventRecorderFor("axis-operator")
+	reconcilers := []interface {
+		SetupWithManager(ctrl.Manager) error
+	}{
+		&ProtocolReconciler{
+			Client:   manager.GetClient(),
+			Scheme:   manager.GetScheme(),
+			Recorder: recorder,
+			Options:  options,
+		},
+		&ParserReconciler{
+			Client:   manager.GetClient(),
+			Scheme:   manager.GetScheme(),
+			Recorder: recorder,
+			Options:  options,
+		},
+		&ReceiverReconciler{
+			Client:   manager.GetClient(),
+			Scheme:   manager.GetScheme(),
+			Recorder: recorder,
+			Options:  options,
+		},
+		&SinkReconciler{
+			Client:   manager.GetClient(),
+			Scheme:   manager.GetScheme(),
+			Recorder: recorder,
+			Options:  options,
+		},
 	}
-	return (&PipelineReconciler{
-		Client: manager.GetClient(),
-		Scheme: manager.GetScheme(),
-	}).SetupWithManager(manager)
-}
-
-// AddSinkRuntime optionally starts PostgreSQL sink consumers and relay.
-func AddSinkRuntime(
-	manager ctrl.Manager,
-	eventSystem event.System,
-	outbox event.OutboxStore,
-) (*event.Metrics, error) {
-	deliveryMetrics := event.NewMetrics(metrics.Registry)
-	if err := manager.Add(&SinkRuntime{
-		Client:       manager.GetClient(),
-		EventSystem:  eventSystem,
-		Outbox:       outbox,
-		SecretReader: sink.NewClientSecretReader(manager.GetClient()),
-		Recorder:     manager.GetEventRecorderFor("sink-runtime"),
-		Metrics:      deliveryMetrics,
-	}); err != nil {
-		return nil, err
+	for _, reconciler := range reconcilers {
+		if err := reconciler.SetupWithManager(manager); err != nil {
+			return err
+		}
 	}
-	return deliveryMetrics, nil
+	return nil
 }

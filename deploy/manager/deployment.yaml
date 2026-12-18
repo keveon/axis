@@ -24,9 +24,17 @@ spec:
           args:
             - --leader-elect=true
             - --health-probe-bind-address=:8081
-            - --enable-sinks=true
-            - --sink-outbox-dsn-file=/etc/axis/outbox/dsn
-            - --event-system-url=$(AXIS_EVENT_SYSTEM_URL)
+            # Images of the Axis-provided workloads the Operator deploys.
+            - --receiver-image=registry.internal.example.com/axis/receiver:alpha
+            - --dispatcher-image=registry.internal.example.com/axis/dispatcher:alpha
+            - --sink-image=registry.internal.example.com/axis/sink:alpha
+            # The Dispatcher Service that Receivers without protocolRef use.
+            - --dispatcher-name=axis-dispatcher
+            - --dispatcher-namespace=axis-system
+            # The Secret whose keys hold the NATS connection settings that
+            # are injected into every Parser. The Operator never reads it.
+            - --nats-secret-namespace=axis-system
+            - --nats-secret-name=axis-nats
           ports:
             - name: metrics
               containerPort: 8080
@@ -55,19 +63,5 @@ spec:
             limits:
               cpu: 500m
               memory: 256Mi
-          env:
-            - name: AXIS_EVENT_SYSTEM_URL
-              valueFrom:
-                configMapKeyRef:
-                  name: event-system
-                  key: url
-          volumeMounts:
-            - name: outbox-credentials
-              mountPath: /etc/axis/outbox
-              readOnly: true
-      volumes:
-        - name: outbox-credentials
-          secret:
-            secretName: outbox-credentials
       serviceAccountName: controller-manager
       terminationGracePeriodSeconds: 10

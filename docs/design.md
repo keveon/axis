@@ -212,16 +212,17 @@ Sink 的 `ServiceAccount` 可以更新自己这个 `Sink` 的 status,这样 Sink
 
 ### 2.7 现状
 
+第 1～3 步已完成,控制面已经按目标设计工作;数据面还没有可运行的组件。
+
 | 组件 | 当前代码 |
 |---|---|
-| Receiver | 不存在。旧设计中入口由 Gateway API 的 TCPRoute 指向一个叫「Axis Ingress」的组件 |
+| Receiver | 有 CRD。Operator 生成 Deployment 和 Service,注入第 2.1 节的环境变量。Receiver 镜像尚未实现 |
 | Dispatcher | 不存在。`internal/identify` 有匹配代码,`internal/ingress` 有 TCP 转发代码,都没有可运行的入口 |
-| Protocol 核心进程 | 不存在 |
-| Parser | 不存在,也没有 CRD |
-| Protocol | 只有 CRD 和一个校验引用的控制器。没有为 Protocol 生成 Deployment 和 Service |
-| Operator | `ProtocolReconciler` 和 `PipelineReconciler` 只校验引用 |
+| Protocol 核心进程 | 有 CRD(含帧头声明)和生成的 Deployment、Service,`internal/identify` 有帧头预解析。核心进程镜像尚未实现 |
+| Parser | 有 CRD。Operator 生成 Deployment 和 Service,注入第 7.3 节的环境变量。Parser 由协议开发者提供 |
+| Operator | `ProtocolReconciler`、`ParserReconciler`、`ReceiverReconciler`、`SinkReconciler` 校验配置并生成工作负载,写 status conditions。不再运行任何 Sink,也不连接 NATS 或数据库 |
 | 事件总线 | `internal/event` 有 JetStream 和内存实现,只有一个 stream `AXIS_EVENTS` |
-| Sink | 不是 CRD。PostgreSQL sink 和 outbox relay 都运行在 Operator 进程内,由 `Pipeline` 对象驱动 |
+| Sink | 有 CRD。PostgreSQL 类型生成 Deployment、ServiceAccount 和 Role;MySQL、HTTP、NATS 报 `SinkTypeNotImplemented`。Sink 镜像尚未实现,`internal/sink` 里的 PostgreSQL 实现还没有接到 Sink CRD 上 |
 
 ## 3. 数据路径
 
@@ -603,9 +604,10 @@ Protocol 之间的识别只读取连接开头的一小段字节。有两种情�
 修复:编译规则时把 `requireBinary` 各项的 `offset + length` 的最大值计入规则的最小长度,所需字节未到达时
 返回 `ErrIncompletePayload`。逐字节读取的回归测试在 `internal/identify/sniffer_regression_test.go` 中。
 
-实施第 3 步时,这个文件里把 nwjc 和 sl651-2014 当成两个 Protocol、用偏移量 2 的字节区分它们的用例要改写
-(它们断言的是 4.3 已判定为错误的规则),改成 Protocol 核心进程的测试。那帧 80 字节的真实报文样本保留,
-用来验证「任何 `7E 7E` 帧都被识别为 Protocol sl651」,与中心站地址无关。
+第 3 步已经处理了 `internal/identify/sniffer_regression_test.go` 里把 nwjc 和 sl651-2014 当成两个 Protocol、用偏移量 2
+的字节区分它们的用例:它们原本断言的是 4.3 已判定为错误的规则。现在这些用例用的是中性的合成数据(`high`/`low`),
+只验证匹配算法本身;那帧 80 字节的真实报文样本保留,用来验证「只凭 `7E 7E` 就选中 Protocol sl651,与中心站地址无关」,
+并且固定了「按偏移量 2 限定的旧规则会把这帧真实报文拒绝」这一事实。
 
 ## 5. CRD 参考
 
@@ -1371,19 +1373,19 @@ Dispatcher 的就绪不要求 NATS 中的死信 stream 存在。NATS 不可用�
 
 ## 11. 实施顺序与迁移
 
-迁移按下面的顺序进行,每一步都应当可以独立合并。第 1、2 步已经合并(PR #14、PR #15)。
+迁移按下面的顺序进行,每一步都应当可以独立合并。第 1、2 步已经合并(PR #14、PR #15),第 3 步已完成。
 
 | 步骤 | 内容 | 现有代码的去向 |
 |---|---|---|
 | 1 | **已完成。** 修复识别缺陷,并添加回归测试 | `requireBinary` 所需字节未到达时返回 `ErrIncompletePayload`,见 4.5 |
 | 2 | **已完成。** 把识别代码提取成共享库 | 匹配代码在 `internal/identify`。Operator 用它校验规则,Dispatcher 用它做匹配 |
-| 3 | 把 CRD 改为 `Receiver`、`Protocol`、`Parser`、`Sink`,删除 `Pipeline`;Operator 为 Protocol 生成核心进程的 Deployment 和 Service,为 Parser 生成 Deployment 和 Service;共享识别库加上帧头声明的编译和预解析 | `internal/apis/v1alpha1/pipeline_types.go`、`internal/controller/pipeline_controller.go` 和 `examples/pipelines` 删除。`internal/controller` 保留 status 辅助函数和规则校验。`internal/identify` 里把 nwjc 和 sl651-2014 当成两个 Protocol 的用例改写,见 4.5 |
+| 3 | **已完成。** 把 CRD 改为 `Receiver`、`Protocol`、`Parser`、`Sink`,删除 `Pipeline`;Operator 为 Protocol 生成核心进程的 Deployment 和 Service,为 Parser、Receiver 生成 Deployment 和 Service,为 Sink 生成 Deployment、ServiceAccount 和 Role;共享识别库加上帧头声明的编译和预解析 | `internal/apis/v1alpha1/pipeline_types.go`、`internal/controller/pipeline_controller.go` 和 `internal/controller/sink_runtime.go` 已删除。`internal/controller` 保留 status 辅助函数和规则校验,新增四个 reconciler。`internal/identify` 里把 nwjc 和 sl651-2014 当成两个 Protocol 的用例已改写,见 4.5。Operator 的 `--enable-sinks`、outbox DSN 和 event-system 参数已删除 |
 | 4 | Dispatcher 的路由表和热加载 | 共享的识别库加上 informer,构成 Dispatcher 的路由表 |
 | 5 | Protocol 核心进程:Parser 注册、Detector 询问、按 priority 选择、连接移交 | 新增 `cmd/protocol-core` 和 `internal/protocolcore`。预解析复用 `internal/identify` |
 | 6 | 死信写入 | 新增代码。`internal/event` 的 JetStream 连接代码可以复用,新增 `AXIS_DEADLETTER` stream。Dispatcher 和核心进程各自接入 |
 | 7 | Receiver 和 Dispatcher 的入口程序 | `internal/ingress/tcp.go` 的转发代码改造为 Dispatcher 中继的一部分,去掉 tap 相关代码 |
 | 8 | 镜像、清单,以及在真实 K3s 集群上的最小端到端链路 | 新增 Receiver、Dispatcher 和核心进程的入口程序,以及 `deploy/` 下对应的清单 |
-| 9 | 由 `Sink` CRD 启动 Sink | `internal/controller/sink_runtime.go` 改为调和 `Sink` 对象。outbox relay 从 Operator 进程移到每个 Sink 的进程内。`internal/event` 的指标标签 `pipeline` 改为 `sink`,属于破坏性变更,见 9.1。`sourceTopic` 的通配符支持也在这一步实现,见 6.5。PostgreSQL sink 不依赖 CNPG 的直连配置也留到这一步之后,本文不描述 |
+| 9 | 由 `Sink` CRD 启动 Sink | Operator 已经调和 `Sink` 对象并生成 Deployment;这一步实现 Sink 镜像本身。outbox relay 从 Operator 进程移到每个 Sink 的进程内。`internal/event` 的指标标签 `pipeline` 改为 `sink`,属于破坏性变更,见 9.1。`sourceTopic` 的通配符支持也在这一步实现,见 6.5。PostgreSQL sink 不依赖 CNPG 的直连配置也留到这一步之后,本文不描述 |
 
 ### 11.1 各类代码的去向
 
