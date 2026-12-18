@@ -158,7 +158,15 @@ func regexTreeMinLen(node *syntax.Regexp) int {
 			}
 		}
 		return best
+	case syntax.OpAnyChar, syntax.OpAnyCharNotNL, syntax.OpCharClass:
+		// Every one of these consumes at least one rune, which is at least
+		// one byte on the wire. Counting a single byte keeps the bound safe:
+		// a multi-byte rune only makes the real minimum larger, and erring
+		// towards a smaller minimum can never exclude a rule too early.
+		return 1
 	default:
+		// Anchors, empty matches, word boundaries and the like consume
+		// nothing.
 		return 0
 	}
 }
@@ -215,7 +223,7 @@ func LookupProtocol(
 		}
 		scoped = append(scoped, compiledProtocol{protocol: &protocols[index], rules: compiledRules})
 	}
-	result, _, err := matchCompiledProtocols(scoped, payload)
+	result, _, _, err := matchCompiledProtocols(scoped, payload)
 	return result, err
 }
 
