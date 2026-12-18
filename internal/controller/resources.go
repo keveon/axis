@@ -339,6 +339,7 @@ func protocolCoreDeployment(protocol *axisv1alpha1.Protocol, options Options) *a
 	env = append(env, protocol.Spec.Env...)
 	env = append(env,
 		corev1.EnvVar{Name: EnvProtocolName, Value: protocol.Name},
+		corev1.EnvVar{Name: EnvNamespace, Value: protocol.Namespace},
 	)
 	env = append(env, natsSecretEnv(options)...)
 
@@ -414,6 +415,7 @@ func parserDeployment(
 		corev1.EnvVar{Name: EnvProtocolName, Value: protocol.Name},
 		corev1.EnvVar{Name: EnvParserName, Value: parser.Name},
 		corev1.EnvVar{Name: EnvParserPriority, Value: fmt.Sprintf("%d", parserPriority(parser))},
+		corev1.EnvVar{Name: EnvNamespace, Value: parser.Namespace},
 		corev1.EnvVar{Name: EnvOutputSubject, Value: outputTopic(parser)},
 		corev1.EnvVar{Name: EnvCoreAddress, Value: coreAddress(protocol)},
 	)

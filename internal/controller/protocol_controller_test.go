@@ -58,6 +58,10 @@ func TestProtocolReconciler(t *testing.T) {
 		if !isOwnedBy(t, &deployment, protocol) {
 			t.Error("core Deployment is not owned by the Protocol")
 		}
+		env := deployment.Spec.Template.Spec.Containers[0].Env
+		if !hasEnv(env, EnvProtocolName, protocol.Name) || !hasEnv(env, EnvNamespace, protocol.Namespace) {
+			t.Errorf("core env = %v, want %s=%s and %s=%s", env, EnvProtocolName, protocol.Name, EnvNamespace, protocol.Namespace)
+		}
 
 		var service corev1.Service
 		if err := reconcilers.client.Get(ctx, key, &service); err != nil {
@@ -148,6 +152,15 @@ func isOwnedBy(t *testing.T, object metav1.Object, owner client.Object) bool {
 	for _, reference := range object.GetOwnerReferences() {
 		if reference.Kind == gvks[0].Kind && reference.Name == owner.GetName() && reference.Controller != nil && *reference.Controller {
 			return true
+		}
+	}
+	return false
+}
+
+func hasEnv(env []corev1.EnvVar, name string, value string) bool {
+	for _, item := range env {
+		if item.Name == name {
+			return item.Value == value
 		}
 	}
 	return false

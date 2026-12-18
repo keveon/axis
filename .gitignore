@@ -42,3 +42,4 @@ Thumbs.db
 
 # Stray `go build` output of cmd/axis at the repo root
 /axis
+/protocol-core

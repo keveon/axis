@@ -18,7 +18,7 @@
 
 ---
 
-> **当前状态**：本文档描述的是目标设计，不是代码的现状。迁移的第 1～4 步已完成：`Receiver`、`Protocol`、`Parser`、`Sink` 四个 CRD 和生成工作负载的 Operator 已经在代码里，`Pipeline` 已删除，Dispatcher 的路由表和热加载已经实现。Receiver、Dispatcher 和 Protocol 核心进程的镜像尚未实现，目前也没有可以端到端运行的链路。文中凡与现有代码行为不同的地方，都会说明现状。迁移的步骤见 [AGENTS.md](./AGENTS.md)。
+> **当前状态**：本文档描述的是目标设计，不是代码的现状。迁移的第 1～5 步已完成：`Receiver`、`Protocol`、`Parser`、`Sink` 四个 CRD 和生成工作负载的 Operator 已经在代码里，`Pipeline` 已删除，Dispatcher 的路由表和热加载已经实现，Protocol 核心进程（`internal/protocolcore`、`cmd/protocol-core`）已经实现注册、Detector 询问、选择和连接移交。Receiver 和 Dispatcher 的镜像尚未实现，核心进程镜像也还没有制作，目前还没有可以端到端运行的链路。文中凡与现有代码行为不同的地方，都会说明现状。迁移的步骤见 [AGENTS.md](./AGENTS.md)。
 
 ## Axis 是什么？
 
@@ -593,7 +593,7 @@ Axis 面向多数节点没有公网的环境：
 
 ## 开发
 
-仓库正处于架构迁移阶段，第 1～4 步已完成。代码里现在有四个 CRD（`Receiver`、`Protocol`、`Parser`、`Sink`）、共享识别库 `internal/identify`（含帧头声明的编译、预编译路由表和嗅探）、按命名空间热加载路由表的 `internal/dispatcher`，以及为这些 CRD 生成 Deployment、Service、ServiceAccount 和 Role 的 Operator。Receiver、Dispatcher 和 Protocol 核心进程的镜像、连接中继和死信写入尚未实现（第 5～9 步），本文档中关于数据面行为的内容都是目标设计。
+仓库正处于架构迁移阶段，第 1～5 步已完成。代码里现在有四个 CRD（`Receiver`、`Protocol`、`Parser`、`Sink`）、共享识别库 `internal/identify`（含帧头声明的编译、预编译路由表和嗅探）、按命名空间热加载路由表的 `internal/dispatcher`、Protocol 核心进程 `internal/protocolcore`（Parser 注册、Detector 询问、按 priority 选择、连接移交、`NoParser` 死信）和 `internal/deadletter`（死信记录和有界队列），以及为这些 CRD 生成 Deployment、Service、ServiceAccount 和 Role 的 Operator。Receiver 和 Dispatcher 的入口、连接中继、JetStream 死信写入和核心进程镜像尚未实现（第 6～9 步），本文档中关于这些数据面行为的内容都是目标设计。
 
 识别缺陷（`requireBinary` 所需字节未到达时被判为不匹配）已经修复，识别代码也已抽取到共享库 `internal/identify`。这两步是迁移的第 1、2 步。之后的步骤见 [AGENTS.md](./AGENTS.md) 第 9 节。
 

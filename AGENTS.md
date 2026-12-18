@@ -2,7 +2,7 @@
 
 Axis 是部署在 K3s 上的声明式 IoT 数据平台，以 Kubernetes Operator 的形式运行。设备通过 TCP 或 UDP 发送报文。Axis 接受连接，判断每个连接使用哪种协议，交给对应的解析器，再把解析结果写入数据库或转发到其他目标。
 
-**本文档描述的是目标设计，代码正在按第 9 节的顺序迁移，第 1～4 步已完成。** 当前代码的状态：`internal/apis/v1alpha1` 是 `Receiver`、`Protocol`、`Parser`、`Sink` 四个类型，`Pipeline` 已删除；`internal/identify` 是共享识别库，含帧头声明的编译、预编译的 `CompiledRoutingTable` 和拒绝原因 `NoMatch`/`MatchTimeout`；`internal/dispatcher.RoutingTable` 用 informer 按命名空间维护路由表并热加载；Operator 为 Protocol 生成核心进程的 Deployment 和 Service，为 Parser、Receiver 生成 Deployment 和 Service，为 Sink 生成 Deployment、ServiceAccount 和 Role。**还没有任何链路能端到端运行**：Receiver、Dispatcher 和核心进程的镜像尚未实现（第 5～8 步），Operator 生成的 Deployment 引用这些镜像时会停在 `ImagePullBackOff`。本文中凡涉及数据面行为的描述，都是迁移完成后要达到的状态，不是现状。
+**本文档描述的是目标设计，代码正在按第 9 节的顺序迁移，第 1～5 步已完成。** 当前代码的状态：`internal/apis/v1alpha1` 是 `Receiver`、`Protocol`、`Parser`、`Sink` 四个类型，`Pipeline` 已删除；`internal/identify` 是共享识别库，含帧头声明的编译、预编译的 `CompiledRoutingTable` 和拒绝原因 `NoMatch`/`MatchTimeout`；`internal/dispatcher.RoutingTable` 用 informer 按命名空间维护路由表并热加载；`internal/protocolcore` 和 `cmd/protocol-core` 是 Protocol 核心进程：帧头预解析、Parser 注册、Detector 询问、按 priority 选择、连接移交，`NoParser` 和 `ParserClosedMidStream` 死信进入有界队列；`internal/deadletter` 有记录格式和队列，JetStream 写入尚未接入（第 6 步，当前是只记日志的 sink）；Operator 为 Protocol 生成核心进程的 Deployment 和 Service，为 Parser、Receiver 生成 Deployment 和 Service，为 Sink 生成 Deployment、ServiceAccount 和 Role。**还没有任何链路能端到端运行**：Receiver 和 Dispatcher 的镜像尚未实现（第 6～8 步），核心进程镜像也还没有制作（第 8 步），Operator 生成的 Deployment 引用这些镜像时会停在 `ImagePullBackOff`。本文中凡涉及数据面行为的描述，都是迁移完成后要达到的状态，不是现状。
 
 ---
 
@@ -387,7 +387,7 @@ NATS 凭据通过环境变量传递，不挂载文件：这是对任何语言都
 
 安全说明：通过 `valueFrom.secretKeyRef` 注入的环境变量，对于能读取 Pod spec 的人是可见的。这是 Kubernetes 对「来自 Secret 的环境变量」的常规行为，不是 Axis 额外引入的风险；需要避免这种情况时，应限制读取 Pod 的权限。
 
-Receiver 的环境变量（`AXIS_LISTEN_PORT`、`AXIS_TRANSPORT`、`AXIS_UPSTREAM_MODE`、`AXIS_UPSTREAM_HOST`、`AXIS_UPSTREAM_PORT`、`AXIS_RECEIVER_NAME`、`AXIS_NAMESPACE`）、Dispatcher 的参数（`AXIS_DIAL_TIMEOUT` 默认 3s、`AXIS_IDLE_TIMEOUT` 默认 300s、`AXIS_DEADLETTER_QUEUE` 默认 1024）以及核心进程的参数在 `docs/design.md` 中定义。
+Receiver 的环境变量（`AXIS_LISTEN_PORT`、`AXIS_TRANSPORT`、`AXIS_UPSTREAM_MODE`、`AXIS_UPSTREAM_HOST`、`AXIS_UPSTREAM_PORT`、`AXIS_RECEIVER_NAME`、`AXIS_NAMESPACE`）、Dispatcher 的参数（`AXIS_DIAL_TIMEOUT` 默认 3s、`AXIS_IDLE_TIMEOUT` 默认 300s、`AXIS_DEADLETTER_QUEUE` 默认 1024）以及核心进程的参数（`AXIS_PORT`、`AXIS_PROTOCOL_NAME`、`AXIS_NAMESPACE`、`AXIS_HEADER_TIMEOUT`、`AXIS_DIAL_TIMEOUT`、`AXIS_IDLE_TIMEOUT`、`AXIS_DEADLETTER_*`、`AXIS_NATS_*`）在 `docs/design.md` 中定义。核心进程从 `AXIS_PROTOCOL_NAME` 和 `AXIS_NAMESPACE` 找到自己的 `Protocol` 对象，帧头声明和 Detector 参数通过 informer 读取，不通过环境变量。
 
 ### 3.5 示例
 
@@ -566,17 +566,18 @@ nwjc 与标准 SL651 的区别在报文体的数据要素编码，帧头完全�
 ```text
 axis/
 ├── cmd/
-│   ├── operator/           # [规划] Operator 入口；当前入口是 cmd/axis，待迁移
+│   ├── axis/               # [已有] 当前入口，运行 Operator；[规划] 改名为 cmd/operator
+│   ├── protocol-core/      # [已有] Protocol 核心进程入口；[规划] 第 8 步制作镜像和清单
 │   ├── receiver/           # [规划] Receiver 入口
 │   └── dispatcher/         # [规划] Dispatcher 入口
 ├── internal/
 │   ├── apis/               # [已有] Receiver / Protocol / Parser / Sink 类型
 │   ├── controller/         # [已有] 校验 CR 并生成 Deployment、Service、ServiceAccount、Role
 │   ├── identify/           # [已有] 共享识别库：规则和帧头声明的编译、预编译路由表、嗅探，Operator 校验和 Dispatcher/核心进程共用
-│   ├── protocolcore/       # [规划] 核心进程：帧头预解析、Parser 注册表、Detector 询问、连接移交和 NoParser 死信
+│   ├── protocolcore/       # [已有] 核心进程：帧头预解析、Parser 注册表、Detector 询问、连接移交，写 NoParser / ParserClosedMidStream 死信；[规划] 第 6 步接入 JetStream sink
 │   ├── receiver/           # [规划] Receiver 转发逻辑
 │   ├── dispatcher/         # [已有] 路由表和热加载；[规划] 连接中继和死信写入（第 6、7 步）
-│   ├── deadletter/         # [规划] 死信记录和写入
+│   ├── deadletter/         # [已有] 死信记录格式和有界队列，日志 sink；[规划] 第 6 步增加 JetStream sink
 │   ├── event/              # [已有] topic / outbox / 投递语义抽象
 │   └── sink/               # [已有，待改] 当前是 PostgreSQL sink，目标为按 Sink CRD 启动的 sink
 ├── sdk/                    # [已有] 独立 Go module，协议组件开发者使用
@@ -704,7 +705,7 @@ go build -o bin/axis ./cmd/axis
 
 每一步完成并通过测试后，再开始下一步。
 
-第 1～4 步已完成（PR #14、PR #15，以及第 3、4 步的 PR）。
+第 1～5 步已完成（PR #14、PR #15，以及第 3、4、5 步的 PR）。
 
 | 步骤 | 内容 |
 |---|---|
@@ -712,13 +713,13 @@ go build -o bin/axis ./cmd/axis
 | 2 | 把识别代码抽取为共享库 `internal/identify`。**已完成**（PR #15）。 |
 | 3 | 把 CRD 改为 Receiver、Protocol、Parser 和 Sink，移除 Pipeline；Operator 为 Protocol 生成核心进程、为 Parser 生成 Deployment 和 Service。共享识别库加上帧头声明的编译和预解析。**已完成**。 |
 | 4 | 实现 Dispatcher 的路由表和热加载。**已完成**。 |
-| 5 | 实现核心进程：Parser 注册、Detector 询问、按 priority 选择、连接移交。 |
+| 5 | 实现核心进程：Parser 注册、Detector 询问、按 priority 选择、连接移交；帧头预解析只查看不消费；`NoParser` / `ParserClosedMidStream` 死信进入有界队列（JetStream 写入留到第 6 步）；`Protocol` 对象通过 informer 热加载；UDP 按数据报选择 Parser。**已完成**：`cmd/protocol-core` 和 `internal/protocolcore`，死信格式和队列在 `internal/deadletter`。Operator 给核心进程注入 `AXIS_NAMESPACE`。 |
 | 6 | 实现死信写入：Dispatcher 和核心进程各自接入。 |
 | 7 | 实现 Receiver 和 Dispatcher 的入口。 |
 | 8 | 制作镜像和清单（含核心进程镜像），在真实的 K3s 集群上跑通最小的端到端路径。 |
 | 9 | 实现由 Sink CRD 启动的 Sink。 |
 
-第 3 步完成后，`internal/identify` 中那几条把 nwjc 和 sl651-2014 当成两个 Protocol、用偏移量 2 的字节区分它们的测试，要改成 Protocol 核心进程的测试（Detector 应答、priority、按名称决胜、`NoParser`）。真实报文样本（`internal/identify/sniffer_regression_test.go` 中那帧 80 字节的 SL651 报文）保留，它现在用于验证「任何 `7E 7E` 帧都被识别为 Protocol sl651」。
+第 3 步把 `internal/identify` 中那几条把 nwjc 和 sl651-2014 当成两个 Protocol、用偏移量 2 的字节区分它们的测试改掉了；第 5 步在 `internal/protocolcore` 里补上了 Protocol 核心进程的测试（Detector 应答、priority、按名称决胜、`NoParser`、`ParserClosedMidStream`、UDP 按数据报选择）。真实报文样本（`internal/identify/sniffer_regression_test.go` 中那帧 80 字节的 SL651 报文）保留，它现在用于验证「任何 `7E 7E` 帧都被识别为 Protocol sl651」。
 
 第 9 步同时处理下面几件事：
 
