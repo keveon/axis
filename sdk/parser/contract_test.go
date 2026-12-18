@@ -15,17 +15,20 @@ func TestMessageJSONContract(t *testing.T) {
 	message := parser.Message{
 		MessageID:     "frame-1",
 		Protocol:      "sl651",
+		Parser:        "standard",
 		DeviceCode:    "0011111112",
 		FunctionCode:  "30",
 		ReportTime:    reportTime,
 		ObservedTime:  observedTime,
-		ParserVersion: "sl651.v1",
+		ParserVersion: "standard.v1",
 		Observations: []parser.Observation{{
-			ElementCode:   "39",
+			ElementCode: "39",
+			// SL651-2014 element 39 22 00009836: identifier 39, length-info
+			// 0x22 (4 bytes, 2 decimal places), value 00009836 -> 98.36.
 			RawValue:      "00009836",
 			Value:         "98.36",
 			DecimalPlaces: 2,
-			RawSegment:    "3900009836",
+			RawSegment:    "392200009836",
 			Quality:       "decoded",
 		}},
 	}
@@ -37,10 +40,13 @@ func TestMessageJSONContract(t *testing.T) {
 	if err := json.Unmarshal(payload, &document); err != nil {
 		t.Fatalf("unmarshal message: %v", err)
 	}
-	for _, key := range []string{"reportTime", "observedTime", "elementCode", "rawValue", "value"} {
+	for _, key := range []string{"protocol", "parser", "reportTime", "observedTime", "elementCode", "rawValue", "value"} {
 		if _, found := findKey(document, key); !found {
 			t.Fatalf("JSON payload %s is missing key %q", payload, key)
 		}
+	}
+	if document["parser"] != "standard" {
+		t.Fatalf("parser = %v, want standard", document["parser"])
 	}
 	if _, found := findKey(document, "unit"); found {
 		t.Fatal("parser message must not contain a semantic unit field")
@@ -58,12 +64,17 @@ func TestMessageJSONContract(t *testing.T) {
 }
 
 func TestMessageValidation(t *testing.T) {
-	valid := parser.Message{Protocol: "sl651"}
+	valid := parser.Message{Protocol: "sl651", Parser: "standard"}
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("validate heartbeat-like message: %v", err)
 	}
+	missingParser := parser.Message{Protocol: "sl651"}
+	if err := missingParser.Validate(); err == nil || !strings.Contains(err.Error(), "parser is required") {
+		t.Fatalf("validate message without parser = %v, want parser required error", err)
+	}
 	invalid := parser.Message{
 		Protocol:     "sl651",
+		Parser:       "standard",
 		Observations: []parser.Observation{{Value: "98.36"}},
 	}
 	err := invalid.Validate()
