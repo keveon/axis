@@ -1,4 +1,4 @@
-package ingress
+package identify
 
 import (
 	"bytes"
@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"sort"
 	"time"
 
 	"github.com/keveon/axis/internal/apis/v1alpha1"
@@ -134,15 +135,20 @@ func SniffProtocol(
 	}
 }
 
-// matchCompiledProtocols returns the best match, or whether every rule has
-// been definitively excluded so the sniffer can reject without waiting.
+// matchCompiledProtocols classifies every rule of every Protocol against the
+// buffered payload. The match unit is the rule: all rules of all Protocols
+// stay candidates, ranked by rule priority, then Protocol namespace and name,
+// then the order rules are declared in. A pending rule defers the decision
+// even when rules already match, and the second return value reports whether
+// every rule has been definitively excluded so the caller can reject without
+// waiting for more bytes.
 func matchCompiledProtocols(protocols []compiledProtocol, payload []byte) (*ProtocolResult, bool, error) {
 	type candidate struct {
 		result   ProtocolResult
 		priority int32
 	}
-	var best *candidate
-	hasIncomplete := false
+	var matches []candidate
+	pending := 0
 	excluded := 0
 	total := 0
 	for protocolIndex := range protocols {
@@ -152,7 +158,7 @@ func matchCompiledProtocols(protocols []compiledProtocol, payload []byte) (*Prot
 			precompiled := &compiled.rules[ruleIndex]
 			matched, err := matchCompiledRule(payload, precompiled)
 			if errors.Is(err, ErrIncompletePayload) {
-				hasIncomplete = true
+				pending++
 				continue
 			}
 			if err != nil {
@@ -162,20 +168,32 @@ func matchCompiledProtocols(protocols []compiledProtocol, payload []byte) (*Prot
 				excluded++
 				continue
 			}
-			priority := rulePriority(precompiled.rule)
-			if best == nil || priority < best.priority {
-				best = &candidate{result: ProtocolResult{Protocol: compiled.protocol, Rule: &precompiled.rule}, priority: priority}
-			}
-			break
+			matches = append(matches, candidate{
+				result:   ProtocolResult{Protocol: compiled.protocol, Rule: &precompiled.rule},
+				priority: rulePriority(precompiled.rule),
+			})
 		}
 	}
-	if best != nil && hasIncomplete {
+	if len(matches) > 0 && pending > 0 {
 		return nil, false, nil
 	}
-	if best == nil {
-		return nil, !hasIncomplete && excluded == total, nil
+	if len(matches) == 0 {
+		return nil, pending == 0 && excluded == total, nil
 	}
-	return &best.result, false, nil
+
+	sort.SliceStable(matches, func(left, right int) bool {
+		if matches[left].priority != matches[right].priority {
+			return matches[left].priority < matches[right].priority
+		}
+		leftProtocol := matches[left].result.Protocol
+		rightProtocol := matches[right].result.Protocol
+		if leftProtocol.Namespace != rightProtocol.Namespace {
+			return leftProtocol.Namespace < rightProtocol.Namespace
+		}
+		return leftProtocol.Name < rightProtocol.Name
+	})
+	winner := matches[0].result
+	return &winner, false, nil
 }
 
 func matchCompiledRule(payload []byte, compiled *compiledRule) (bool, error) {
@@ -218,27 +236,42 @@ func matchCompiledRule(payload []byte, compiled *compiledRule) (bool, error) {
 	}
 }
 
+// sniffTimeout returns the smallest match timeout explicitly configured in the
+// namespace. When no Protocol configures one, it falls back to the package
+// default.
 func sniffTimeout(protocols []compiledProtocol) time.Duration {
-	timeout := defaultMatchTimeout
+	timeout := time.Duration(0)
 	for index := range protocols {
-		configured := MatchTimeout(protocols[index].protocol)
-		if configured < timeout {
-			timeout = configured
+		configured := protocols[index].protocol.Spec.MatchTimeout
+		if configured == nil || configured.Duration <= 0 {
+			continue
 		}
+		if timeout == 0 || configured.Duration < timeout {
+			timeout = configured.Duration
+		}
+	}
+	if timeout == 0 {
+		return defaultMatchTimeout
 	}
 	return timeout
 }
 
+// sniffBufferSize returns the largest buffer size explicitly configured in the
+// namespace. When no Protocol configures one, it falls back to the package
+// default.
 func sniffBufferSize(protocols []compiledProtocol) int {
-	bufferSize := defaultBufferSize
+	bufferSize := 0
 	for index := range protocols {
-		configured := int32(defaultBufferSize)
-		if protocols[index].protocol.Spec.BufferSize != nil {
-			configured = *protocols[index].protocol.Spec.BufferSize
+		configured := protocols[index].protocol.Spec.BufferSize
+		if configured == nil || *configured <= 0 {
+			continue
 		}
-		if configured > int32(bufferSize) {
-			bufferSize = int(configured)
+		if size := int(*configured); size > bufferSize {
+			bufferSize = size
 		}
+	}
+	if bufferSize == 0 {
+		return defaultBufferSize
 	}
 	return bufferSize
 }

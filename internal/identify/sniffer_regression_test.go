@@ -1,4 +1,4 @@
-package ingress_test
+package identify_test
 
 import (
 	"bytes"
@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/keveon/axis/internal/apis/v1alpha1"
-	"github.com/keveon/axis/internal/ingress"
+	"github.com/keveon/axis/internal/identify"
 )
 
 // singleByteReader hands the sniffer one byte per Read, reproducing a device
@@ -48,44 +48,44 @@ func TestSniffProtocolByteByByteSharedHeaderVariants(t *testing.T) {
 
 	tests := []struct {
 		name       string
-		repository ingress.ProtocolRepository
+		repository identify.ProtocolRepository
 		payload    string
-		wantState  ingress.SniffState
+		wantState  identify.SniffState
 		wantProto  string
 	}{
 		{
 			name:       "nwjc frame matches once its qualifier byte arrives",
-			repository: ingress.NewStaticProtocolRepository(nwjc),
+			repository: identify.NewStaticProtocolRepository(nwjc),
 			payload:    "\x7e\x7e\xdd\x11\x22",
-			wantState:  ingress.SniffMatched,
+			wantState:  identify.SniffMatched,
 			wantProto:  "nwjc",
 		},
 		{
 			name:       "nwjc frame wins while sl651 qualifier byte is pending",
-			repository: ingress.NewStaticProtocolRepository(nwjc, sl651),
+			repository: identify.NewStaticProtocolRepository(nwjc, sl651),
 			payload:    "\x7e\x7e\xdd\x11\x22",
-			wantState:  ingress.SniffMatched,
+			wantState:  identify.SniffMatched,
 			wantProto:  "nwjc",
 		},
 		{
 			name:       "sl651 frame wins on its qualifier byte",
-			repository: ingress.NewStaticProtocolRepository(nwjc, sl651),
+			repository: identify.NewStaticProtocolRepository(nwjc, sl651),
 			payload:    "\x7e\x7e\x00\x11\x22",
-			wantState:  ingress.SniffMatched,
+			wantState:  identify.SniffMatched,
 			wantProto:  "sl651",
 		},
 		{
 			name:       "frame matching neither qualifier is rejected",
-			repository: ingress.NewStaticProtocolRepository(nwjc, sl651),
+			repository: identify.NewStaticProtocolRepository(nwjc, sl651),
 			payload:    "\x7e\x7e\x11\x22\x33",
-			wantState:  ingress.SniffRejected,
+			wantState:  identify.SniffRejected,
 			wantProto:  "",
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			result, err := ingress.SniffProtocol(
+			result, err := identify.SniffProtocol(
 				context.Background(),
 				singleByteReader{source: strings.NewReader(test.payload)},
 				test.repository,
@@ -97,7 +97,7 @@ func TestSniffProtocolByteByByteSharedHeaderVariants(t *testing.T) {
 			if result.State != test.wantState {
 				t.Fatalf("SniffProtocol() state = %s, want %s", result.State, test.wantState)
 			}
-			if test.wantState != ingress.SniffMatched {
+			if test.wantState != identify.SniffMatched {
 				return
 			}
 			if result.Protocol == nil || result.Protocol.Name != test.wantProto {
@@ -147,26 +147,26 @@ func TestSniffProtocolByteByByteRealisticSl651Frame(t *testing.T) {
 
 	tests := []struct {
 		name       string
-		repository ingress.ProtocolRepository
-		wantState  ingress.SniffState
+		repository identify.ProtocolRepository
+		wantState  identify.SniffState
 		wantProto  string
 	}{
 		{
 			name:       "deployed qualifier matches the real center address",
-			repository: ingress.NewStaticProtocolRepository(sl651),
-			wantState:  ingress.SniffMatched,
+			repository: identify.NewStaticProtocolRepository(sl651),
+			wantState:  identify.SniffMatched,
 			wantProto:  "sl651",
 		},
 		{
 			name:       "example qualifiers exclude a center address they do not list",
-			repository: ingress.NewStaticProtocolRepository(exampleNwjc, exampleSl651),
-			wantState:  ingress.SniffRejected,
+			repository: identify.NewStaticProtocolRepository(exampleNwjc, exampleSl651),
+			wantState:  identify.SniffRejected,
 			wantProto:  "",
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			result, err := ingress.SniffProtocol(
+			result, err := identify.SniffProtocol(
 				context.Background(),
 				singleByteReader{source: bytes.NewReader(frame)},
 				test.repository,
@@ -178,7 +178,7 @@ func TestSniffProtocolByteByByteRealisticSl651Frame(t *testing.T) {
 			if result.State != test.wantState {
 				t.Fatalf("SniffProtocol() state = %s, want %s", result.State, test.wantState)
 			}
-			if test.wantState != ingress.SniffMatched {
+			if test.wantState != identify.SniffMatched {
 				return
 			}
 			if result.Protocol == nil || result.Protocol.Name != test.wantProto {

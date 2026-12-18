@@ -1,4 +1,4 @@
-package ingress_test
+package identify_test
 
 import (
 	"context"
@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/keveon/axis/internal/apis/v1alpha1"
-	"github.com/keveon/axis/internal/ingress"
+	"github.com/keveon/axis/internal/identify"
 )
 
 func protocol(namespace string, name string, value string, priority int32, bufferSize int32) v1alpha1.Protocol {
@@ -33,9 +33,9 @@ func TestLookupProtocolPrioritizesAndScopesNamespaces(t *testing.T) {
 	first := protocol("tenant-a", "first", "ABC", low, 4096)
 	second := protocol("tenant-a", "second", "AB", high, 4096)
 	other := protocol("tenant-b", "other", "AB", 1, 4096)
-	repository := ingress.NewStaticProtocolRepository(first, second, other)
+	repository := identify.NewStaticProtocolRepository(first, second, other)
 
-	result, err := ingress.LookupProtocol(context.Background(), repository, "tenant-a", []byte("ABCDEF"))
+	result, err := identify.LookupProtocol(context.Background(), repository, "tenant-a", []byte("ABCDEF"))
 	if err != nil {
 		t.Fatalf("LookupProtocol() = %v", err)
 	}
@@ -43,7 +43,7 @@ func TestLookupProtocolPrioritizesAndScopesNamespaces(t *testing.T) {
 		t.Fatalf("expected highest-priority match, got %#v", result)
 	}
 
-	result, err = ingress.LookupProtocol(context.Background(), repository, "tenant-b", []byte("ABCDEF"))
+	result, err = identify.LookupProtocol(context.Background(), repository, "tenant-b", []byte("ABCDEF"))
 	if err != nil {
 		t.Fatalf("LookupProtocol() = %v", err)
 	}
@@ -111,7 +111,7 @@ func TestMatchProtocolRules(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			matched, err := ingress.MatchProtocolRule([]byte(test.payload), test.rule)
+			matched, err := identify.MatchProtocolRule([]byte(test.payload), test.rule)
 			if (err != nil) != test.wantErr {
 				t.Fatalf("MatchProtocolRule() error = %v, want error %v", err, test.wantErr)
 			}
