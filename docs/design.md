@@ -137,6 +137,7 @@ Dispatcher 用 Kubernetes informer 订阅 `Protocol` 对象,在本地维护路�
 |---|---|---|
 | `AXIS_PORT` | `9000` | 监听端口。设备连接和 Parser 注册共用这个端口,核心进程按开头区分三种连接:以 `AXIS` 魔数开头的是带 Receiver 头部的设备连接(模式 b);以 `{` 开头的是 Parser 注册连接;其余是不带头部的设备连接(模式 a)。帧头以 `AXIS` 或 `{` 开头的协议需要改用其他方式区分,目前没有这样的协议 |
 | `AXIS_PROTOCOL_NAME` | 无 | 自己所属的 `Protocol` 名称,由 Operator 注入 |
+| `AXIS_NAMESPACE` | 无 | 所属 `Protocol` 的命名空间。核心进程从这两个变量找到自己的 `Protocol` 对象,帧头声明和 Detector 参数通过 informer 读取,不通过环境变量 |
 | `AXIS_NATS_URL` | 无 | NATS 服务器地址 |
 | `AXIS_NATS_USER` / `AXIS_NATS_PASSWORD` | 无 | NATS 凭据,来自 Secret |
 | `AXIS_DEADLETTER_STREAM` | `AXIS_DEADLETTER` | 死信 stream 名称 |
@@ -212,16 +213,16 @@ Sink 的 `ServiceAccount` 可以更新自己这个 `Sink` 的 status,这样 Sink
 
 ### 2.7 现状
 
-第 1～3 步已完成,控制面已经按目标设计工作;数据面还没有可运行的组件。
+第 1～5 步已完成。控制面按目标设计工作;数据面里 Protocol 核心进程已经实现,Receiver 和 Dispatcher 的入口还没有。
 
 | 组件 | 当前代码 |
 |---|---|
 | Receiver | 有 CRD。Operator 生成 Deployment 和 Service,注入第 2.1 节的环境变量。Receiver 镜像尚未实现 |
 | Dispatcher | `internal/dispatcher` 有路由表:用 informer 订阅 `Protocol`,按命名空间维护已编译的规则,热加载,并在 `Protocol` 变化时发布新的不可变快照。`internal/identify` 有匹配代码。还没有可运行的入口、连接中继和死信写入(第 6、7 步) |
-| Protocol 核心进程 | 有 CRD(含帧头声明)和生成的 Deployment、Service,`internal/identify` 有帧头预解析。核心进程镜像尚未实现 |
+| Protocol 核心进程 | 有 CRD(含帧头声明)和生成的 Deployment、Service。`internal/protocolcore` 和 `cmd/protocol-core` 实现了帧头预解析(只查看不消费)、Parser 注册连接、Detector 询问与 priority 选择、TCP 双向中继和半关闭、UDP 按数据报选择、`NoParser` / `ParserClosedMidStream` 死信,以及通过 informer 热加载 `Protocol` 对象。死信目前进入 `internal/deadletter` 的有界队列后只记日志,JetStream 写入是第 6 步。镜像和清单尚未制作(第 8 步) |
 | Parser | 有 CRD。Operator 生成 Deployment 和 Service,注入第 7.3 节的环境变量。Parser 由协议开发者提供 |
 | Operator | `ProtocolReconciler`、`ParserReconciler`、`ReceiverReconciler`、`SinkReconciler` 校验配置并生成工作负载,写 status conditions。不再运行任何 Sink,也不连接 NATS 或数据库 |
-| 事件总线 | `internal/event` 有 JetStream 和内存实现,只有一个 stream `AXIS_EVENTS` |
+| 事件总线 | `internal/event` 有 JetStream 和内存实现,只有一个 stream `AXIS_EVENTS`。`internal/deadletter` 有死信记录格式和有界队列,还没有 JetStream sink |
 | Sink | 有 CRD。PostgreSQL 类型生成 Deployment、ServiceAccount 和 Role;MySQL、HTTP、NATS 报 `SinkTypeNotImplemented`。Sink 镜像尚未实现,`internal/sink` 里的 PostgreSQL 实现还没有接到 Sink CRD 上 |
 
 ## 3. 数据路径
@@ -395,8 +396,10 @@ Parser 的滚动更新不影响其他 Parser:注册连接断开只把这一个 P
 
 ### 3.9 现状
 
-当前代码没有 Receiver、Dispatcher 和核心进程,也没有头部、UDP 分帧和超时的实现。`internal/ingress/tcp.go` 中的
-`TCPHandler` 是模式 (b) 中「嗅探后交给上游」这一段的原型。它只复制一个方向,不支持 UDP,也没有半关闭处理。
+第 5 步之后,核心进程(`internal/protocolcore`)实现了 3.1、3.2 中「核心进程」一侧的全部内容:接收 `AXIS` 头部并消费、
+只查看不消费地预解析帧头、UDP 数据报的长度前缀读取和按数据报选择、3.5 的双向中继和半关闭、3.6 中核心进程一侧的超时。
+Receiver 和 Dispatcher 还没有入口,所以模式 (a) 的 Receiver 直连和模式 (b) 的 Dispatcher 转交目前只能用测试里的假组件验证。
+`internal/ingress/tcp.go` 中的 `TCPHandler` 是模式 (b) 中「嗅探后交给上游」这一段的原型,第 7 步改造。
 
 ## 4. 识别规则
 
@@ -1101,7 +1104,7 @@ Parser 连接核心进程的 `AXIS_PORT` 后,第一件事是发送 register:
 | 字段 | 含义 |
 |---|---|
 | `parser` | Parser 对象的名称,取自 `AXIS_PARSER_NAME` |
-| `namespace` | Parser 对象的命名空间 |
+| `namespace` | Parser 对象的命名空间,取自 `AXIS_NAMESPACE`。与所属 Protocol 的命名空间不同时,核心进程拒绝注册并关闭连接 |
 | `priority` | 取自 `AXIS_PARSER_PRIORITY` |
 | `codecPort` | Codec 监听的端口,取自 `AXIS_PORT`。核心进程用「注册连接的对端 IP + 这个端口」连接 Codec,所以多副本时每个 Pod 各自注册即可 |
 
@@ -1143,6 +1146,7 @@ Parser 应当尽快应答,不要在 Detector 里做耗时的操作(例如查询�
 | `AXIS_CORE_ADDRESS` | 所属 Protocol 核心进程的地址,`<protocol>.<namespace>.svc:9000` | Operator,来自 `protocolRef` |
 | `AXIS_PARSER_NAME` | Parser 对象的名称 | Operator |
 | `AXIS_PARSER_PRIORITY` | Parser 的 `priority` | Operator |
+| `AXIS_NAMESPACE` | Parser 对象的命名空间,注册时上报 | Operator |
 | `AXIS_PORT` | Codec 监听端口,当前为 `9000` | Operator |
 | `AXIS_INPUT_FRAMING` | 输入分帧方式:`stream` 或 `lengthPrefix`,见 7.4 | Operator,来自所引用 Protocol 的 `spec.transport` |
 | `AXIS_PROTOCOL_NAME` | 所属 Protocol 的名称,用于填写 `Message.protocol` | Operator,来自 `protocolRef` |
@@ -1378,7 +1382,7 @@ Dispatcher 的就绪不要求 NATS 中的死信 stream 存在。NATS 不可用�
 
 ## 11. 实施顺序与迁移
 
-迁移按下面的顺序进行,每一步都应当可以独立合并。第 1～4 步已完成(PR #14、PR #15,以及第 3、4 步的 PR)。
+迁移按下面的顺序进行,每一步都应当可以独立合并。第 1～5 步已完成(PR #14、PR #15,以及第 3、4、5 步的 PR)。
 
 | 步骤 | 内容 | 现有代码的去向 |
 |---|---|---|
@@ -1386,7 +1390,7 @@ Dispatcher 的就绪不要求 NATS 中的死信 stream 存在。NATS 不可用�
 | 2 | **已完成。** 把识别代码提取成共享库 | 匹配代码在 `internal/identify`。Operator 用它校验规则,Dispatcher 用它做匹配 |
 | 3 | **已完成。** 把 CRD 改为 `Receiver`、`Protocol`、`Parser`、`Sink`,删除 `Pipeline`;Operator 为 Protocol 生成核心进程的 Deployment 和 Service,为 Parser、Receiver 生成 Deployment 和 Service,为 Sink 生成 Deployment、ServiceAccount 和 Role;共享识别库加上帧头声明的编译和预解析 | `internal/apis/v1alpha1/pipeline_types.go`、`internal/controller/pipeline_controller.go` 和 `internal/controller/sink_runtime.go` 已删除。`internal/controller` 保留 status 辅助函数和规则校验,新增四个 reconciler。`internal/identify` 里把 nwjc 和 sl651-2014 当成两个 Protocol 的用例已改写,见 4.5。Operator 的 `--enable-sinks`、outbox DSN 和 event-system 参数已删除 |
 | 4 | **已完成。** Dispatcher 的路由表和热加载 | `internal/identify` 增加预编译的 `CompiledRoutingTable` 和拒绝原因 `NoMatch`/`MatchTimeout`;`internal/dispatcher.RoutingTable` 用 informer 按命名空间维护它。顺手修复了 `regexMinLen` 低估 Regex 最少长度的问题,见 4.5 |
-| 5 | Protocol 核心进程:Parser 注册、Detector 询问、按 priority 选择、连接移交 | 新增 `cmd/protocol-core` 和 `internal/protocolcore`。预解析复用 `internal/identify` |
+| 5 | **已完成。** Protocol 核心进程:Parser 注册、Detector 询问、按 priority 选择、连接移交、帧头预解析(只查看)、UDP 按数据报选择、`NoParser` / `ParserClosedMidStream` 死信入队、`Protocol` 对象热加载 | 新增 `cmd/protocol-core`、`internal/protocolcore` 和 `internal/deadletter`(记录格式、有界队列、日志 sink)。预解析复用 `internal/identify`。Operator 给核心进程注入 `AXIS_NAMESPACE`。JetStream sink 留到第 6 步 |
 | 6 | 死信写入 | 新增代码。`internal/event` 的 JetStream 连接代码可以复用,新增 `AXIS_DEADLETTER` stream。Dispatcher 和核心进程各自接入 |
 | 7 | Receiver 和 Dispatcher 的入口程序 | `internal/ingress/tcp.go` 的转发代码改造为 Dispatcher 中继的一部分,去掉 tap 相关代码 |
 | 8 | 镜像、清单,以及在真实 K3s 集群上的最小端到端链路 | 新增 Receiver、Dispatcher 和核心进程的入口程序,以及 `deploy/` 下对应的清单 |

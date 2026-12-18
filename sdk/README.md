@@ -38,12 +38,33 @@ Parser 启动后，连接环境变量 `AXIS_CORE_ADDRESS` 指定的地址（所�
 | 字段 | 取值来源 |
 |---|---|
 | `parser` | `AXIS_PARSER_NAME` |
-| `namespace` | Parser 对象的命名空间 |
+| `namespace` | `AXIS_NAMESPACE`。必须与所属 Protocol 的命名空间相同，否则核心进程拒绝注册并关闭连接 |
 | `priority` | `AXIS_PARSER_PRIORITY` |
 | `codecPort` | `AXIS_PORT` |
 
 这条连接的生命周期就是 Parser 的注册状态。连接断开，核心进程就认为 Parser 已下线，不再把
 连接交给它。Parser 发现连接断开必须立即重连并重新发送 register。
+
+Go 实现可以直接使用 `sdk/parser` 里的 `Registration`，它封装了按行读写 JSON 的细节，其他语言按上面的格式自行实现即可：
+
+```go
+connection, err := net.Dial("tcp", os.Getenv("AXIS_CORE_ADDRESS"))
+// ...
+registration := parser.NewRegistration(connection)
+err = registration.SendRegister(parser.RegisterMessage{
+    Parser:    os.Getenv("AXIS_PARSER_NAME"),
+    Namespace: os.Getenv("AXIS_NAMESPACE"),
+    Priority:  priority, // 来自 AXIS_PARSER_PRIORITY
+    CodecPort: codecPort, // 来自 AXIS_PORT
+})
+for {
+    detect, err := registration.ReadDetect()
+    if err != nil {
+        break // 连接断开：重连并重新注册
+    }
+    _ = registration.WriteResult(parser.DetectResultMessage{ID: detect.ID, Claim: mine(detect)})
+}
+```
 
 ## Detector
 
@@ -227,6 +248,7 @@ Operator 为每个 Parser Pod 注入下列环境变量。Parser 不需要读取 
 | `AXIS_NATS_USER` | NATS 的用户名，来自 Secret |
 | `AXIS_NATS_PASSWORD` | NATS 的密码，来自 Secret |
 | `AXIS_PROTOCOL_NAME` | 所属 `Protocol` 对象的名称，用于填写 `Message.Protocol` |
+| `AXIS_NAMESPACE` | Parser 对象的命名空间，注册时上报 |
 | `AXIS_OUTPUT_SUBJECT` | Parser 发布记录的 subject |
 
 `Parser` 对象没有设置 `outputTopic` 时，`AXIS_OUTPUT_SUBJECT` 为
