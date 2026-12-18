@@ -1,0 +1,463 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.19.0
+  name: sinks.axis.keveon.com
+spec:
+  group: axis.keveon.com
+  names:
+    categories:
+    - axis
+    kind: Sink
+    listKind: SinkList
+    plural: sinks
+    singular: sink
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.type
+      name: Type
+      type: string
+    - jsonPath: .status.conditions[?(@.type=='Ready')].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Sink is the Axis schema for one topic consumer that writes to a database or
+          another target. A Sink object is one sink; it has no list of sinks.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              SinkSpec is exactly one typed sink target. Exactly one target spec must
+              match Type, and no mismatched target specs may be set.
+            properties:
+              delivery:
+                description: Delivery configures retries, timeout and dead-letter
+                  behavior.
+                properties:
+                  deadLetterTopic:
+                    description: |-
+                      DeadLetterTopic receives records that exhausted delivery attempts.
+                      This is unrelated to the protocol dead-letter stream.
+                    maxLength: 253
+                    minLength: 1
+                    pattern: ^[A-Za-z0-9._/-]+$
+                    type: string
+                  mode:
+                    default: AtLeastOnce
+                    description: Mode is the sink delivery contract.
+                    enum:
+                    - AtLeastOnce
+                    - AtMostOnce
+                    type: string
+                  retry:
+                    description: Retry configures retries. AtMostOnce must not retry
+                      user-data writes.
+                    properties:
+                      initialBackoff:
+                        description: InitialBackoff is the delay before the first
+                          retry.
+                        type: string
+                      maxAttempts:
+                        default: 5
+                        description: MaxAttempts includes the first attempt.
+                        format: int32
+                        maximum: 100
+                        minimum: 1
+                        type: integer
+                      maxBackoff:
+                        description: MaxBackoff caps exponential retry delay.
+                        type: string
+                    type: object
+                  timeout:
+                    description: Timeout bounds one delivery attempt.
+                    type: string
+                type: object
+              http:
+                description: HTTP configures Type=HTTP.
+                properties:
+                  secretRef:
+                    description: |-
+                      SecretRef optionally references a Secret containing bearer or mTLS
+                      credentials.
+                    properties:
+                      apiGroup:
+                        description: |-
+                          APIGroup is the referenced resource group. Use "core" for Kubernetes
+                          core resources.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      kind:
+                        description: Kind is the referenced resource kind.
+                        maxLength: 63
+                        minLength: 1
+                        type: string
+                      name:
+                        description: Name is the referenced object name.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      namespace:
+                        description: Namespace defaults to the Sink namespace.
+                        maxLength: 63
+                        minLength: 1
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                        type: string
+                    required:
+                    - apiGroup
+                    - kind
+                    - name
+                    type: object
+                  url:
+                    description: URL is the destination endpoint.
+                    maxLength: 2048
+                    minLength: 1
+                    pattern: ^https?://
+                    type: string
+                required:
+                - url
+                type: object
+              mysql:
+                description: MySQL configures Type=MySQL.
+                properties:
+                  secretRef:
+                    description: |-
+                      SecretRef names a Secret in the Sink namespace containing DSN or
+                      connection credentials.
+                    properties:
+                      apiGroup:
+                        description: |-
+                          APIGroup is the referenced resource group. Use "core" for Kubernetes
+                          core resources.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      kind:
+                        description: Kind is the referenced resource kind.
+                        maxLength: 63
+                        minLength: 1
+                        type: string
+                      name:
+                        description: Name is the referenced object name.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      namespace:
+                        description: Namespace defaults to the Sink namespace.
+                        maxLength: 63
+                        minLength: 1
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                        type: string
+                    required:
+                    - apiGroup
+                    - kind
+                    - name
+                    type: object
+                  statement:
+                    description: |-
+                      Statement is a parameterized MySQL statement. Statement and Table are
+                      mutually exclusive; controller validation enforces that rule.
+                    maxLength: 16384
+                    minLength: 1
+                    type: string
+                  table:
+                    description: |-
+                      Table is the target table. Statement and Table are mutually exclusive;
+                      controller validation enforces that rule.
+                    maxLength: 64
+                    minLength: 1
+                    pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                    type: string
+                required:
+                - secretRef
+                type: object
+              nats:
+                description: NATS configures Type=NATS.
+                properties:
+                  secretRef:
+                    description: SecretRef optionally references a Secret containing
+                      NATS credentials.
+                    properties:
+                      apiGroup:
+                        description: |-
+                          APIGroup is the referenced resource group. Use "core" for Kubernetes
+                          core resources.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      kind:
+                        description: Kind is the referenced resource kind.
+                        maxLength: 63
+                        minLength: 1
+                        type: string
+                      name:
+                        description: Name is the referenced object name.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      namespace:
+                        description: Namespace defaults to the Sink namespace.
+                        maxLength: 63
+                        minLength: 1
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                        type: string
+                    required:
+                    - apiGroup
+                    - kind
+                    - name
+                    type: object
+                  topic:
+                    description: Topic is the destination NATS subject.
+                    maxLength: 253
+                    minLength: 1
+                    pattern: ^[A-Za-z0-9._/-]+$
+                    type: string
+                  url:
+                    description: URL is the NATS server URL.
+                    maxLength: 2048
+                    minLength: 1
+                    pattern: ^(nats|tls)://
+                    type: string
+                required:
+                - topic
+                - url
+                type: object
+              postgreSQL:
+                description: PostgreSQL configures Type=PostgreSQL.
+                properties:
+                  database:
+                    description: Database references a CNPG Database object.
+                    properties:
+                      apiGroup:
+                        description: |-
+                          APIGroup is the referenced resource group. Use "core" for Kubernetes
+                          core resources.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      kind:
+                        description: Kind is the referenced resource kind.
+                        maxLength: 63
+                        minLength: 1
+                        type: string
+                      name:
+                        description: Name is the referenced object name.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      namespace:
+                        description: Namespace defaults to the Sink namespace.
+                        maxLength: 63
+                        minLength: 1
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                        type: string
+                    required:
+                    - apiGroup
+                    - kind
+                    - name
+                    type: object
+                  schema:
+                    description: Schema is the target PostgreSQL schema.
+                    maxLength: 63
+                    minLength: 1
+                    pattern: ^[a-z_][a-z0-9_]*$
+                    type: string
+                  secretRef:
+                    description: |-
+                      SecretRef references a Secret containing PostgreSQL credentials for the
+                      target database. When omitted, the CNPG Database owner Secret must be
+                      discoverable by the Sink.
+                    properties:
+                      apiGroup:
+                        description: |-
+                          APIGroup is the referenced resource group. Use "core" for Kubernetes
+                          core resources.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      kind:
+                        description: Kind is the referenced resource kind.
+                        maxLength: 63
+                        minLength: 1
+                        type: string
+                      name:
+                        description: Name is the referenced object name.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      namespace:
+                        description: Namespace defaults to the Sink namespace.
+                        maxLength: 63
+                        minLength: 1
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                        type: string
+                    required:
+                    - apiGroup
+                    - kind
+                    - name
+                    type: object
+                  statement:
+                    description: |-
+                      Statement is a parameterized SQL statement. Statement and Table are
+                      mutually exclusive; controller validation enforces that rule.
+                    maxLength: 16384
+                    minLength: 1
+                    type: string
+                  table:
+                    description: |-
+                      Table is the target table. Statement and Table are mutually exclusive;
+                      controller validation enforces that rule.
+                    maxLength: 63
+                    minLength: 1
+                    pattern: ^[a-z_][a-z0-9_]*$
+                    type: string
+                required:
+                - database
+                type: object
+              publishesTopic:
+                description: |-
+                  PublishesTopic emits a durable event after a successful write. Required
+                  for PostgreSQL because persisted events drive downstream sinks.
+                maxLength: 253
+                minLength: 1
+                pattern: ^[A-Za-z0-9._/-]+$
+                type: string
+              sourceTopic:
+                description: SourceTopic is the topic the Sink consumes.
+                maxLength: 253
+                minLength: 1
+                pattern: ^[A-Za-z0-9._/-]+$
+                type: string
+              type:
+                description: Type selects the target-specific spec.
+                enum:
+                - PostgreSQL
+                - MySQL
+                - HTTP
+                - NATS
+                type: string
+            required:
+            - type
+            type: object
+            x-kubernetes-validations:
+            - message: exactly one sink target spec must be set
+              rule: '[has(self.postgreSQL),has(self.mysql),has(self.http),has(self.nats)].filter(x,
+                x == true).size() == 1'
+            - message: type must match the single configured sink target spec
+              rule: (self.type == 'PostgreSQL' && has(self.postgreSQL) && !has(self.mysql)
+                && !has(self.http) && !has(self.nats)) || (self.type == 'MySQL' &&
+                !has(self.postgreSQL) && has(self.mysql) && !has(self.http) && !has(self.nats))
+                || (self.type == 'HTTP' && !has(self.postgreSQL) && !has(self.mysql)
+                && has(self.http) && !has(self.nats)) || (self.type == 'NATS' && !has(self.postgreSQL)
+                && !has(self.mysql) && !has(self.http) && has(self.nats))
+            - message: postgreSQL.table and postgreSQL.statement are mutually exclusive
+              rule: '!has(self.postgreSQL) || !(has(self.postgreSQL.table) && has(self.postgreSQL.statement))'
+            - message: mysql.table and mysql.statement are mutually exclusive
+              rule: '!has(self.mysql) || !(has(self.mysql.table) && has(self.mysql.statement))'
+            - message: PostgreSQL requires publishesTopic and delivery.deadLetterTopic
+              rule: self.type != 'PostgreSQL' || (has(self.publishesTopic) && has(self.delivery)
+                && has(self.delivery.deadLetterTopic))
+            - message: sourceTopic and publishesTopic must differ
+              rule: '!has(self.sourceTopic) || !has(self.publishesTopic) || self.sourceTopic
+                != self.publishesTopic'
+          status:
+            description: SinkStatus reports whether the Sink's target resolves and
+              its workload runs.
+            properties:
+              conditions:
+                description: Conditions detail target resolution and runtime health.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              observedGeneration:
+                description: ObservedGeneration is the generation most recently reconciled.
+                format: int64
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

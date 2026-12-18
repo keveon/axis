@@ -15,10 +15,14 @@ var (
 
 func addKnownTypes(scheme *runtime.Scheme) error {
 	scheme.AddKnownTypes(SchemeGroupVersion,
+		&Receiver{},
+		&ReceiverList{},
 		&Protocol{},
 		&ProtocolList{},
-		&Pipeline{},
-		&PipelineList{},
+		&Parser{},
+		&ParserList{},
+		&Sink{},
+		&SinkList{},
 	)
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
 	return nil

@@ -256,6 +256,15 @@ func sniffTimeout(protocols []compiledProtocol) time.Duration {
 	return timeout
 }
 
+// BufferSize returns the Protocol's configured buffer size or the package
+// default.
+func BufferSize(protocol *v1alpha1.Protocol) int {
+	if protocol == nil || protocol.Spec.BufferSize == nil || *protocol.Spec.BufferSize <= 0 {
+		return defaultBufferSize
+	}
+	return int(*protocol.Spec.BufferSize)
+}
+
 // sniffBufferSize returns the largest buffer size explicitly configured in the
 // namespace. When no Protocol configures one, it falls back to the package
 // default.

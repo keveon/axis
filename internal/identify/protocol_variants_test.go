@@ -11,13 +11,17 @@ import (
 	"github.com/keveon/axis/internal/identify"
 )
 
-func TestSharedHeaderVariantRequiresFrameQualifier(t *testing.T) {
-	base := protocol("default", "sl651", "fn4=", 110, 4096)
+// TestSharedHeaderWithQualifiersSelectsByPriority exercises two synthetic
+// members of one frame family told apart by a requireBinary qualifier. It
+// verifies the algorithm only; real Protocols sharing a frame header are not
+// separated this way (docs/design.md 4.3).
+func TestSharedHeaderWithQualifiersSelectsByPriority(t *testing.T) {
+	base := protocol("default", "base", "fn4=", 110, 4096)
 	base.Spec.Rules[0].Encoding = v1alpha1.PayloadEncodingBase64
 	base.Spec.Rules[0].RequireBinary = []v1alpha1.BinaryRuleQualifier{
 		{Offset: 2, Value: "AAA=", Length: ptrInt32(1)},
 	}
-	variant := protocol("default", "nwjc", "fn4=", 100, 4096)
+	variant := protocol("default", "variant", "fn4=", 100, 4096)
 	variant.Spec.Rules[0].Encoding = v1alpha1.PayloadEncodingBase64
 	variant.Spec.Rules[0].RequireBinary = []v1alpha1.BinaryRuleQualifier{
 		{Offset: 2, Value: "3Q==", Length: ptrInt32(1)},
@@ -29,8 +33,8 @@ func TestSharedHeaderVariantRequiresFrameQualifier(t *testing.T) {
 		payload string
 		want    string
 	}{
-		{name: "base hydrology frame", payload: "\x7e\x7e\x00\x11\x22", want: "sl651"},
-		{name: "Beijing nwjc frame", payload: "\x7e\x7e\xdd\x11\x22", want: "nwjc"},
+		{name: "base frame", payload: "\x7e\x7e\x00\x11\x22", want: "base"},
+		{name: "variant frame", payload: "\x7e\x7e\xdd\x11\x22", want: "variant"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

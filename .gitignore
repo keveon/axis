@@ -39,3 +39,6 @@ Thumbs.db
 # Build output
 /dist/
 /tmp/
+
+# Stray `go build` output of cmd/axis at the repo root
+/axis

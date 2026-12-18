@@ -22,6 +22,9 @@ func validProtocol() *v1alpha1.Protocol {
 			Namespace: "default",
 		},
 		Spec: v1alpha1.ProtocolSpec{
+			Header: []v1alpha1.HeaderField{
+				{Name: "startMark", Offset: 0, Length: 2, Encoding: v1alpha1.HeaderFieldEncodingHex},
+			},
 			Rules: []v1alpha1.ProtocolRule{
 				{
 					Kind:            v1alpha1.ProtocolMatchMagic,
@@ -34,65 +37,80 @@ func validProtocol() *v1alpha1.Protocol {
 			},
 			BufferSize:   ptrInt32(4096),
 			MatchTimeout: &metav1.Duration{Duration: time.Second},
-			Parser: v1alpha1.ParserReference{
-				Name: "sl651-parser",
-				Port: 9501,
-			},
+			Image:        "registry.internal.example.com/axis/protocol-core:1.0.0",
 		},
 	}
 }
 
-func validPipeline() *v1alpha1.Pipeline {
-	return &v1alpha1.Pipeline{
+func validParser() *v1alpha1.Parser {
+	return &v1alpha1.Parser{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: "axis.keveon.com/v1alpha1",
-			Kind:       "Pipeline",
+			Kind:       "Parser",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "sensor-ingest",
+			Name:      "nwjc",
 			Namespace: "default",
 		},
-		Spec: v1alpha1.PipelineSpec{
-			Ingress: v1alpha1.GatewayIngressSpec{
-				Gateway: v1alpha1.ObjectReference{
-					APIGroup: "gateway.networking.k8s.io",
-					Kind:     "Gateway",
-					Name:     "sensor-gateway",
-				},
-				Route: v1alpha1.ObjectReference{
-					APIGroup: "gateway.networking.k8s.io",
-					Kind:     "TCPRoute",
-					Name:     "sensor-tcp",
+		Spec: v1alpha1.ParserSpec{
+			ProtocolRef: "sl651",
+			Image:       "registry.internal.example.com/parsers/nwjc:1.0.0",
+		},
+	}
+}
+
+func validReceiver() *v1alpha1.Receiver {
+	return &v1alpha1.Receiver{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: "axis.keveon.com/v1alpha1",
+			Kind:       "Receiver",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "device-ingress",
+			Namespace: "default",
+		},
+		Spec: v1alpha1.ReceiverSpec{
+			Port:      9000,
+			Transport: v1alpha1.TransportTCP,
+		},
+	}
+}
+
+func validSink() *v1alpha1.Sink {
+	return &v1alpha1.Sink{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: "axis.keveon.com/v1alpha1",
+			Kind:       "Sink",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "nwjc-history",
+			Namespace: "default",
+		},
+		Spec: v1alpha1.SinkSpec{
+			Type:           v1alpha1.SinkTypePostgreSQL,
+			SourceTopic:    ptrString("axis.default.sl651.nwjc"),
+			PublishesTopic: ptrString("axis.default.sl651.nwjc.persisted"),
+			PostgreSQL: &v1alpha1.PostgreSQLSinkSpec{
+				Database: v1alpha1.ObjectReference{
+					APIGroup: "postgresql.cnpg.io",
+					Kind:     "Database",
+					Name:     "axis-history",
 				},
 			},
-			Parse: &v1alpha1.ParseSpec{
-				ProtocolRef: "sl651",
-			},
-			Sinks: []v1alpha1.SinkSpec{
-				{
-					Name:           "local-history",
-					Type:           v1alpha1.SinkTypePostgreSQL,
-					PublishesTopic: ptrString("sensor.persisted"),
-					PostgreSQL: &v1alpha1.PostgreSQLSinkSpec{
-						Database: v1alpha1.ObjectReference{
-							APIGroup: "postgresql.cnpg.io",
-							Kind:     "Database",
-							Name:     "axis-history",
-						},
-					},
-				},
+			Delivery: &v1alpha1.DeliverySpec{
+				DeadLetterTopic: ptrString("axis.default.nwjc-history.failed"),
 			},
 		},
 	}
 }
 
-func TestSchemeRoundTrip(t *testing.T) {
+func TestSchemeRecognizesEveryAxisKind(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := v1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatalf("AddToScheme() = %v", err)
 	}
 
-	objects := []runtime.Object{validProtocol(), validPipeline()}
+	objects := []runtime.Object{validProtocol(), validParser(), validReceiver(), validSink()}
 	for _, object := range objects {
 		gvk := object.GetObjectKind().GroupVersionKind()
 		if !scheme.Recognizes(gvk) {
@@ -110,11 +128,11 @@ func TestSchemeRoundTrip(t *testing.T) {
 }
 
 func TestGeneratedDeepCopyIsIndependent(t *testing.T) {
-	pipeline := validPipeline()
-	pipelineCopy := pipeline.DeepCopy()
-	pipelineCopy.Spec.Sinks[0].Name = "changed"
-	if pipeline.Spec.Sinks[0].Name == pipelineCopy.Spec.Sinks[0].Name {
-		t.Fatal("DeepCopy did not duplicate sink slice")
+	sink := validSink()
+	sinkCopy := sink.DeepCopy()
+	sinkCopy.Spec.PostgreSQL.Database.Name = "changed"
+	if sink.Spec.PostgreSQL.Database.Name == sinkCopy.Spec.PostgreSQL.Database.Name {
+		t.Fatal("DeepCopy did not duplicate PostgreSQL database reference")
 	}
 
 	protocol := validProtocol()
@@ -123,9 +141,23 @@ func TestGeneratedDeepCopyIsIndependent(t *testing.T) {
 	if protocol.Spec.Rules[0].Value == protocolCopy.Spec.Rules[0].Value {
 		t.Fatal("DeepCopy did not duplicate rule slice")
 	}
+	protocolCopy.Spec.Header[0].Name = "changed"
+	if protocol.Spec.Header[0].Name == protocolCopy.Spec.Header[0].Name {
+		t.Fatal("DeepCopy did not duplicate header slice")
+	}
+
+	parser := validParser()
+	parserCopy := parser.DeepCopy()
+	parserCopy.Spec.OutputTopic = ptrString("changed")
+	if parser.Spec.OutputTopic != nil {
+		t.Fatal("DeepCopy unexpectedly populated OutputTopic")
+	}
+	if parserCopy.Spec.OutputTopic == nil || *parserCopy.Spec.OutputTopic != "changed" {
+		t.Fatal("DeepCopy did not isolate OutputTopic")
+	}
 }
 
-func TestProtocolListAndPipelineListDeepCopy(t *testing.T) {
+func TestListDeepCopyIsIndependent(t *testing.T) {
 	protocolList := &v1alpha1.ProtocolList{Items: []v1alpha1.Protocol{*validProtocol()}}
 	protocolListCopy := protocolList.DeepCopy()
 	protocolListCopy.Items[0].Name = "changed"
@@ -133,11 +165,25 @@ func TestProtocolListAndPipelineListDeepCopy(t *testing.T) {
 		t.Fatal("DeepCopy did not duplicate ProtocolList items")
 	}
 
-	pipelineList := &v1alpha1.PipelineList{Items: []v1alpha1.Pipeline{*validPipeline()}}
-	pipelineListCopy := pipelineList.DeepCopy()
-	pipelineListCopy.Items[0].Name = "changed"
-	if pipelineList.Items[0].Name == pipelineListCopy.Items[0].Name {
-		t.Fatal("DeepCopy did not duplicate PipelineList items")
+	parserList := &v1alpha1.ParserList{Items: []v1alpha1.Parser{*validParser()}}
+	parserListCopy := parserList.DeepCopy()
+	parserListCopy.Items[0].Spec.ProtocolRef = "changed"
+	if parserList.Items[0].Spec.ProtocolRef == parserListCopy.Items[0].Spec.ProtocolRef {
+		t.Fatal("DeepCopy did not duplicate ParserList items")
+	}
+
+	receiverList := &v1alpha1.ReceiverList{Items: []v1alpha1.Receiver{*validReceiver()}}
+	receiverListCopy := receiverList.DeepCopy()
+	receiverListCopy.Items[0].Spec.Port = 1
+	if receiverList.Items[0].Spec.Port == receiverListCopy.Items[0].Spec.Port {
+		t.Fatal("DeepCopy did not duplicate ReceiverList items")
+	}
+
+	sinkList := &v1alpha1.SinkList{Items: []v1alpha1.Sink{*validSink()}}
+	sinkListCopy := sinkList.DeepCopy()
+	sinkListCopy.Items[0].Spec.Type = v1alpha1.SinkTypeHTTP
+	if sinkList.Items[0].Spec.Type == sinkListCopy.Items[0].Spec.Type {
+		t.Fatal("DeepCopy did not duplicate SinkList items")
 	}
 }
 

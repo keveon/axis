@@ -26,9 +26,12 @@ func (reader singleByteReader) Read(p []byte) (int, error) {
 	return reader.source.Read(p[:1])
 }
 
-// magicFrameProtocol builds a shared-header frame rule: the frame starts with
-// 7E 7E and the qualifier at offset 2 distinguishes the variant.
-func magicFrameProtocol(namespace string, name string, qualifierValue string, priority int32) v1alpha1.Protocol {
+// qualifiedFrameProtocol builds a rule for the synthetic frame family used
+// by the requireBinary regression tests: the frame starts with 7E 7E and a
+// qualifier at offset 2 selects one of two members. This is an exercise of
+// the matching algorithm; real Protocol families are not told apart by the
+// byte at offset 2 (see docs/design.md 4.3).
+func qualifiedFrameProtocol(namespace string, name string, qualifierValue string, priority int32) v1alpha1.Protocol {
 	shared := protocol(namespace, name, "fn4=", priority, 4096)
 	shared.Spec.Rules[0].Kind = v1alpha1.ProtocolMatchMagic
 	shared.Spec.Rules[0].Encoding = v1alpha1.PayloadEncodingBase64
@@ -42,9 +45,9 @@ func magicFrameProtocol(namespace string, name string, qualifierValue string, pr
 // fix: a rule whose qualifier bytes have not arrived yet must stay pending
 // instead of being excluded. The sniffer reads one byte at a time, so the
 // qualifier byte at offset 2 is only decidable once the third byte arrives.
-func TestSniffProtocolByteByByteSharedHeaderVariants(t *testing.T) {
-	nwjc := magicFrameProtocol("default", "nwjc", "3Q==", 100)
-	sl651 := magicFrameProtocol("default", "sl651", "AAA=", 110)
+func TestSniffProtocolByteByByteQualifiedFrames(t *testing.T) {
+	high := qualifiedFrameProtocol("default", "high", "3Q==", 100)
+	low := qualifiedFrameProtocol("default", "low", "AAA=", 110)
 
 	tests := []struct {
 		name       string
@@ -54,29 +57,29 @@ func TestSniffProtocolByteByByteSharedHeaderVariants(t *testing.T) {
 		wantProto  string
 	}{
 		{
-			name:       "nwjc frame matches once its qualifier byte arrives",
-			repository: identify.NewStaticProtocolRepository(nwjc),
+			name:       "high-priority frame matches once its qualifier byte arrives",
+			repository: identify.NewStaticProtocolRepository(high),
 			payload:    "\x7e\x7e\xdd\x11\x22",
 			wantState:  identify.SniffMatched,
-			wantProto:  "nwjc",
+			wantProto:  "high",
 		},
 		{
-			name:       "nwjc frame wins while sl651 qualifier byte is pending",
-			repository: identify.NewStaticProtocolRepository(nwjc, sl651),
+			name:       "high-priority frame wins while the other qualifier byte is pending",
+			repository: identify.NewStaticProtocolRepository(high, low),
 			payload:    "\x7e\x7e\xdd\x11\x22",
 			wantState:  identify.SniffMatched,
-			wantProto:  "nwjc",
+			wantProto:  "high",
 		},
 		{
-			name:       "sl651 frame wins on its qualifier byte",
-			repository: identify.NewStaticProtocolRepository(nwjc, sl651),
+			name:       "low-priority frame wins on its qualifier byte",
+			repository: identify.NewStaticProtocolRepository(high, low),
 			payload:    "\x7e\x7e\x00\x11\x22",
 			wantState:  identify.SniffMatched,
-			wantProto:  "sl651",
+			wantProto:  "low",
 		},
 		{
 			name:       "frame matching neither qualifier is rejected",
-			repository: identify.NewStaticProtocolRepository(nwjc, sl651),
+			repository: identify.NewStaticProtocolRepository(high, low),
 			payload:    "\x7e\x7e\x11\x22\x33",
 			wantState:  identify.SniffRejected,
 			wantProto:  "",
@@ -134,16 +137,21 @@ func TestSniffProtocolByteByByteRealisticSl651Frame(t *testing.T) {
 	if frame[0] != 0x7e || frame[1] != 0x7e {
 		t.Fatalf("frame must start with the shared 7E 7E header")
 	}
-	// This device reports center-station address 01 at offset 2.
+	// This device reports center-station address 01 at offset 2. The byte at
+	// offset 2 varies per station and must not be used to tell Protocols
+	// apart (docs/design.md 4.3).
 	if frame[2] != 0x01 {
 		t.Fatalf("frame offset 2 = %#02x, want the center address 0x01", frame[2])
 	}
 
-	// The deployed sl651 rule qualifies on the center address this device
-	// actually reports (01), not on the 00 used in the examples.
-	sl651 := magicFrameProtocol("default", "sl651", "AQ==", 110)
-	exampleNwjc := magicFrameProtocol("default", "nwjc", "3Q==", 100)
-	exampleSl651 := magicFrameProtocol("default", "sl651", "AAA=", 110)
+	// The real sl651 Protocol matches on the start mark alone.
+	sl651 := protocol("default", "sl651", "\x7e\x7e", 100, 4096)
+
+	// The retired rule set told nwjc and sl651 apart by the byte at offset 2
+	// (DD for nwjc, 00 for sl651). On a real frame that byte is the center
+	// address, so both rules are excluded and the frame is dead-lettered.
+	retiredNwjc := qualifiedFrameProtocol("default", "nwjc", "3Q==", 100)
+	retiredSl651 := qualifiedFrameProtocol("default", "sl651", "AAA=", 110)
 
 	tests := []struct {
 		name       string
@@ -152,14 +160,14 @@ func TestSniffProtocolByteByByteRealisticSl651Frame(t *testing.T) {
 		wantProto  string
 	}{
 		{
-			name:       "deployed qualifier matches the real center address",
+			name:       "start mark alone selects sl651 regardless of center address",
 			repository: identify.NewStaticProtocolRepository(sl651),
 			wantState:  identify.SniffMatched,
 			wantProto:  "sl651",
 		},
 		{
-			name:       "example qualifiers exclude a center address they do not list",
-			repository: identify.NewStaticProtocolRepository(exampleNwjc, exampleSl651),
+			name:       "offset-2 qualifiers reject the real frame",
+			repository: identify.NewStaticProtocolRepository(retiredNwjc, retiredSl651),
 			wantState:  identify.SniffRejected,
 			wantProto:  "",
 		},
@@ -184,8 +192,9 @@ func TestSniffProtocolByteByByteRealisticSl651Frame(t *testing.T) {
 			if result.Protocol == nil || result.Protocol.Name != test.wantProto {
 				t.Fatalf("selected %#v, want protocol %s", result.Protocol, test.wantProto)
 			}
-			if len(result.Buffer) != 3 {
-				t.Fatalf("sniffed %d bytes, want 3", len(result.Buffer))
+			// Only the two start-mark bytes are needed to decide.
+			if len(result.Buffer) != 2 {
+				t.Fatalf("sniffed %d bytes, want 2", len(result.Buffer))
 			}
 		})
 	}

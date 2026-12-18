@@ -27,8 +27,9 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          Protocol is the Axis schema for identifying a payload and selecting its
-          parser. It does not deploy workloads or expose ports.
+          Protocol is the Axis schema for a frame-header family. The Operator deploys
+          its core process, which pre-parses the header, asks the registered Parsers'
+          Detectors and hands the connection to the winning Codec.
         properties:
           apiVersion:
             description: |-
@@ -48,8 +49,10 @@ spec:
           metadata:
             type: object
           spec:
-            description: ProtocolSpec configures protocol identification and parser
-              dispatch.
+            description: |-
+              ProtocolSpec declares a frame-header family: how the Dispatcher recognizes
+              it among other Protocols, where the fields of its header live, and how the
+              core process that owns the Parser registry is deployed.
             properties:
               bufferSize:
                 default: 4096
@@ -59,46 +62,330 @@ spec:
                 maximum: 1048576
                 minimum: 1
                 type: integer
+              detector:
+                description: Detector bounds the Detector round.
+                properties:
+                  maxFrameBytes:
+                    default: 64
+                    description: |-
+                      MaxFrameBytes is the maximum number of raw frame bytes handed to
+                      Detectors alongside the parsed fields. A larger prefix lets a Detector
+                      decide from frame content instead of station configuration. Values
+                      beyond the bufio default buffer are of no use; 4096 is the ceiling.
+                    format: int32
+                    maximum: 4096
+                    minimum: 1
+                    type: integer
+                  timeout:
+                    default: 200ms
+                    description: |-
+                      Timeout is how long the core process waits for every Detector to
+                      answer. A Detector that has not answered in time is treated as not
+                      claiming the frame.
+                    pattern: ^([0-9]+(\.[0-9]+)?(ms|s|m))+$
+                    type: string
+                type: object
+              env:
+                description: |-
+                  Env holds settings for the core process only. Variant-specific
+                  configuration belongs to the Parser.
+                items:
+                  description: EnvVar represents an environment variable present in
+                    a Container.
+                  properties:
+                    name:
+                      description: |-
+                        Name of the environment variable.
+                        May consist of any printable ASCII characters except '='.
+                      type: string
+                    value:
+                      description: |-
+                        Variable references $(VAR_NAME) are expanded
+                        using the previously defined environment variables in the container and
+                        any service environment variables. If a variable cannot be resolved,
+                        the reference in the input string will be unchanged. Double $$ are reduced
+                        to a single $, which allows for escaping the $(VAR_NAME) syntax: i.e.
+                        "$$(VAR_NAME)" will produce the string literal "$(VAR_NAME)".
+                        Escaped references will never be expanded, regardless of whether the variable
+                        exists or not.
+                        Defaults to "".
+                      type: string
+                    valueFrom:
+                      description: Source for the environment variable's value. Cannot
+                        be used if value is not empty.
+                      properties:
+                        configMapKeyRef:
+                          description: Selects a key of a ConfigMap.
+                          properties:
+                            key:
+                              description: |-
+                                The key to select from the ConfigMap's Data field.
+                                Keys in the BinaryData field are not currently propagated to container env vars.
+                              type: string
+                            name:
+                              default: ""
+                              description: |-
+                                Name of the referent.
+                                This field is effectively required, but due to backwards compatibility is
+                                allowed to be empty. Instances of this type with an empty value here are
+                                almost certainly wrong.
+                                More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                              type: string
+                            optional:
+                              description: Specify whether the ConfigMap or its key
+                                must be defined
+                              type: boolean
+                          required:
+                          - key
+                          type: object
+                          x-kubernetes-map-type: atomic
+                        fieldRef:
+                          description: |-
+                            Selects a field of the pod: supports metadata.name, metadata.namespace, `metadata.labels['<KEY>']`, `metadata.annotations['<KEY>']`,
+                            spec.nodeName, spec.serviceAccountName, status.hostIP, status.podIP, status.podIPs.
+                          properties:
+                            apiVersion:
+                              description: Version of the schema the FieldPath is
+                                written in terms of, defaults to "v1".
+                              type: string
+                            fieldPath:
+                              description: Path of the field to select in the specified
+                                API version.
+                              type: string
+                          required:
+                          - fieldPath
+                          type: object
+                          x-kubernetes-map-type: atomic
+                        fileKeyRef:
+                          description: |-
+                            FileKeyRef selects a key of the env file.
+                            Requires the EnvFiles feature gate to be enabled.
+                          properties:
+                            key:
+                              description: |-
+                                The key within the env file. An invalid key will prevent the pod from starting.
+                                The keys defined within a source may consist of any printable ASCII characters except '='.
+                                During Alpha stage of the EnvFiles feature gate, the key size is limited to 128 characters.
+                              type: string
+                            optional:
+                              default: false
+                              description: |-
+                                Specify whether the file or its key must be defined. If the file or key
+                                does not exist, then the env var is not published.
+                                If optional is set to true and the specified key does not exist,
+                                the environment variable will not be set in the Pod's containers.
+
+                                If optional is set to false and the specified key does not exist,
+                                an error will be returned during Pod creation.
+                              type: boolean
+                            path:
+                              description: |-
+                                The path within the volume from which to select the file.
+                                Must be relative and may not contain the '..' path or start with '..'.
+                              type: string
+                            volumeName:
+                              description: The name of the volume mount containing
+                                the env file.
+                              type: string
+                          required:
+                          - key
+                          - path
+                          - volumeName
+                          type: object
+                          x-kubernetes-map-type: atomic
+                        resourceFieldRef:
+                          description: |-
+                            Selects a resource of the container: only resources limits and requests
+                            (limits.cpu, limits.memory, limits.ephemeral-storage, requests.cpu, requests.memory and requests.ephemeral-storage) are currently supported.
+                          properties:
+                            containerName:
+                              description: 'Container name: required for volumes,
+                                optional for env vars'
+                              type: string
+                            divisor:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              description: Specifies the output format of the exposed
+                                resources, defaults to "1"
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            resource:
+                              description: 'Required: resource to select'
+                              type: string
+                          required:
+                          - resource
+                          type: object
+                          x-kubernetes-map-type: atomic
+                        secretKeyRef:
+                          description: Selects a key of a secret in the pod's namespace
+                          properties:
+                            key:
+                              description: The key of the secret to select from.  Must
+                                be a valid secret key.
+                              type: string
+                            name:
+                              default: ""
+                              description: |-
+                                Name of the referent.
+                                This field is effectively required, but due to backwards compatibility is
+                                allowed to be empty. Instances of this type with an empty value here are
+                                almost certainly wrong.
+                                More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                              type: string
+                            optional:
+                              description: Specify whether the Secret or its key must
+                                be defined
+                              type: boolean
+                          required:
+                          - key
+                          type: object
+                          x-kubernetes-map-type: atomic
+                      type: object
+                  required:
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              header:
+                description: |-
+                  Header declares the frame header shared by every Parser of this
+                  Protocol. The core process peeks at it for every connection and hands
+                  the parsed fields to Detectors. A different header is a different
+                  Protocol.
+                items:
+                  description: |-
+                    HeaderField declares one field of the frame header shared by every Parser
+                    of a Protocol. The core process peeks at these bytes without consuming
+                    them, so the Codec still receives the complete original frame.
+                  properties:
+                    encoding:
+                      default: BCD
+                      description: Encoding selects how the bytes are rendered for
+                        Detectors.
+                      enum:
+                      - BCD
+                      - Hex
+                      - ASCII
+                      type: string
+                    length:
+                      description: Length is the field width in bytes.
+                      format: int32
+                      maximum: 4096
+                      minimum: 1
+                      type: integer
+                    name:
+                      description: |-
+                        Name identifies the field in the fields object sent to Detectors. It
+                        must be unique within the Protocol and start with a lower-case letter
+                        so it can be used as a JSON key by any language.
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z][A-Za-z0-9_]*$
+                      type: string
+                    offset:
+                      description: Offset is the zero-based byte offset of the field
+                        in the frame.
+                      format: int32
+                      maximum: 4095
+                      minimum: 0
+                      type: integer
+                  required:
+                  - length
+                  - name
+                  - offset
+                  type: object
+                maxItems: 64
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: atomic
+              image:
+                description: |-
+                  Image is the core process image. Axis ships one generic image for all
+                  Protocols; it contains no protocol-specific parsing.
+                maxLength: 512
+                minLength: 1
+                type: string
               matchTimeout:
                 description: |-
                   MatchTimeout bounds protocol matching. It must be lower than any ingress
                   idle timeout.
                 type: string
-              parser:
-                description: Parser points to the Service that receives matched payload
-                  bytes.
+              replicas:
+                default: 1
+                description: |-
+                  Replicas is the number of core process Pods. It must be 1: Parsers
+                  register through Service/<protocol>, and with more replicas each Pod
+                  would hold a different registry.
+                format: int32
+                maximum: 1
+                minimum: 0
+                type: integer
+              resources:
+                description: Resources are the core process resource requirements.
                 properties:
-                  name:
-                    description: Name is the Service name.
-                    maxLength: 253
-                    minLength: 1
-                    type: string
-                  namespace:
-                    description: Namespace is optional for a Service in the same namespace.
-                    maxLength: 63
-                    minLength: 1
-                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
-                    type: string
-                  port:
-                    description: Port is the Parser Service port.
-                    format: int32
-                    maximum: 65535
-                    minimum: 1
-                    type: integer
-                  protocol:
-                    default: TCP
+                  claims:
                     description: |-
-                      Protocol is the transport used by Axis Ingress. TCP is currently the
-                      only supported mode.
-                    enum:
-                    - TCP
-                    type: string
-                required:
-                - name
-                - port
+                      Claims lists the names of resources, defined in spec.resourceClaims,
+                      that are used by this container.
+
+                      This field depends on the
+                      DynamicResourceAllocation feature gate.
+
+                      This field is immutable. It can only be set for containers.
+                    items:
+                      description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                      properties:
+                        name:
+                          description: |-
+                            Name must match the name of one entry in pod.spec.resourceClaims of
+                            the Pod where this field is used. It makes that resource available
+                            inside a container.
+                          type: string
+                        request:
+                          description: |-
+                            Request is the name chosen for a request in the referenced claim.
+                            If empty, everything from the claim is made available, otherwise
+                            only the result of this request.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  limits:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Limits describes the maximum amount of compute resources allowed.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                  requests:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Requests describes the minimum amount of compute resources required.
+                      If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                      otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
                 type: object
               rules:
-                description: Rules contains at least one positive detection rule.
+                description: |-
+                  Rules contains at least one positive detection rule used by the
+                  Dispatcher to choose this Protocol among the others in the namespace.
                 items:
                   description: ProtocolRule is one positive match rule for a sniffed
                     payload.
@@ -190,16 +477,25 @@ spec:
                 maxItems: 64
                 minItems: 1
                 type: array
+              transport:
+                default: TCP
+                description: |-
+                  Transport selects the device-facing transport. It decides the input
+                  framing injected into Parsers and must match the Receiver.
+                enum:
+                - TCP
+                - UDP
+                type: string
             required:
-            - parser
+            - header
+            - image
             - rules
             type: object
           status:
             description: ProtocolStatus reports reconciliation and detection readiness.
             properties:
               conditions:
-                description: Conditions detail parser reachability and schema/configuration
-                  health.
+                description: Conditions detail header, rule and deployment health.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -262,6 +558,11 @@ spec:
                 description: ObservedGeneration is the generation most recently reconciled.
                 format: int64
                 type: integer
+              serviceName:
+                description: |-
+                  ServiceName is the name of the Service in front of the core process.
+                  It equals the Protocol name.
+                type: string
             type: object
         required:
         - spec
